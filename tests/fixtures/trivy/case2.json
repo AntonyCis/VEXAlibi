@@ -1,0 +1,50 @@
+{
+  "SchemaVersion": 2,
+  "CreatedAt": "2026-12-30T10:00:00Z",
+  "ArtifactName": "case2-ubuntu-and-rhel9",
+  "ArtifactType": "container_image",
+  "Metadata": {
+    "OS": {
+      "Family": "ubuntu",
+      "Name": "22.04"
+    }
+  },
+  "Results": [
+    {
+      "Target": "case2 (ubuntu 22.04)",
+      "Class": "os-pkgs",
+      "Type": "ubuntu",
+      "Vulnerabilities": [
+        {
+          "VulnerabilityID": "CVE-2099-0002",
+          "PkgID": "openssh-server@1:8.9p1-3ubuntu0.10",
+          "PkgName": "openssh-server",
+          "InstalledVersion": "1:8.9p1-3ubuntu0.10",
+          "Status": "installed",
+          "Severity": "HIGH",
+          "PkgIdentifier": {
+            "PURL": "pkg:deb/ubuntu/openssh-server@1:8.9p1-3ubuntu0.10?arch=amd64&distro=jammy"
+          }
+        }
+      ]
+    },
+    {
+      "Target": "case2 (redhat 9.2)",
+      "Class": "os-pkgs",
+      "Type": "redhat",
+      "Vulnerabilities": [
+        {
+          "VulnerabilityID": "CVE-2099-0002",
+          "PkgID": "openssh-8.7p1-38.el9.x86_64",
+          "PkgName": "openssh",
+          "InstalledVersion": "8.7p1-38.el9",
+          "Status": "installed",
+          "Severity": "HIGH",
+          "PkgIdentifier": {
+            "PURL": "pkg:rpm/redhat/openssh@8.7p1-38.el9?arch=x86_64"
+          }
+        }
+      ]
+    }
+  ]
+}

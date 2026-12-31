@@ -1,0 +1,32 @@
+{
+  "SchemaVersion": 2,
+  "CreatedAt": "2026-12-30T10:00:00Z",
+  "ArtifactName": "case5-rhel9-httpd",
+  "ArtifactType": "container_image",
+  "Metadata": {
+    "OS": {
+      "Family": "redhat",
+      "Name": "9.2"
+    }
+  },
+  "Results": [
+    {
+      "Target": "case5 (redhat 9.2)",
+      "Class": "os-pkgs",
+      "Type": "redhat",
+      "Vulnerabilities": [
+        {
+          "VulnerabilityID": "CVE-2099-0005",
+          "PkgID": "httpd-2.4.57-5.el9.x86_64",
+          "PkgName": "httpd",
+          "InstalledVersion": "2.4.57-5.el9",
+          "Status": "installed",
+          "Severity": "LOW",
+          "PkgIdentifier": {
+            "PURL": "pkg:rpm/redhat/httpd@2.4.57-5.el9?arch=x86_64"
+          }
+        }
+      ]
+    }
+  ]
+}

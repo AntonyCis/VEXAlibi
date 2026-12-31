@@ -1,0 +1,33 @@
+{
+  "SchemaVersion": 2,
+  "CreatedAt": "2026-12-30T10:00:00Z",
+  "ArtifactName": "case1-ubuntu-jammy",
+  "ArtifactType": "container_image",
+  "Metadata": {
+    "OS": {
+      "Family": "ubuntu",
+      "Name": "22.04"
+    },
+    "ImageID": "sha256:1000000000000000000000000000000000000000000000000000000000000001"
+  },
+  "Results": [
+    {
+      "Target": "case1 (ubuntu 22.04)",
+      "Class": "os-pkgs",
+      "Type": "ubuntu",
+      "Vulnerabilities": [
+        {
+          "VulnerabilityID": "CVE-2099-0001",
+          "PkgID": "openssh-server@1:8.9p1-3ubuntu0.10",
+          "PkgName": "openssh-server",
+          "InstalledVersion": "1:8.9p1-3ubuntu0.10",
+          "Status": "installed",
+          "Severity": "MEDIUM",
+          "PkgIdentifier": {
+            "PURL": "pkg:deb/ubuntu/openssh-server@1:8.9p1-3ubuntu0.10?arch=amd64&distro=jammy"
+          }
+        }
+      ]
+    }
+  ]
+}

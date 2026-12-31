@@ -1,0 +1,30 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.venv/
+venv/
+
+# Pruebas y herramientas
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Caché local de VEXAlibi
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+
+# Reportes generados
+/reportes/
+/out/
+
+# Editores y sistema
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

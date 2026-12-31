@@ -1,0 +1,32 @@
+{
+  "SchemaVersion": 2,
+  "CreatedAt": "2026-12-30T10:00:00Z",
+  "ArtifactName": "case3-ubuntu-jammy",
+  "ArtifactType": "container_image",
+  "Metadata": {
+    "OS": {
+      "Family": "ubuntu",
+      "Name": "22.04"
+    }
+  },
+  "Results": [
+    {
+      "Target": "case3 (ubuntu 22.04)",
+      "Class": "os-pkgs",
+      "Type": "ubuntu",
+      "Vulnerabilities": [
+        {
+          "VulnerabilityID": "CVE-2099-0003",
+          "PkgID": "curl@7.81.0-1ubuntu1.15",
+          "PkgName": "curl",
+          "InstalledVersion": "7.81.0-1ubuntu1.15",
+          "Status": "installed",
+          "Severity": "MEDIUM",
+          "PkgIdentifier": {
+            "PURL": "pkg:deb/ubuntu/curl@7.81.0-1ubuntu1.15?arch=amd64&distro=jammy"
+          }
+        }
+      ]
+    }
+  ]
+}
