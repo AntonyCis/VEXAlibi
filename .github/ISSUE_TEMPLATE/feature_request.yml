@@ -1,0 +1,60 @@
+name: Feature request
+description: Suggest a new provider, rule, output format or other improvement.
+title: "feat: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for your idea! VEXAlibi favors conservative, verifiable behavior:
+        official formats only, no fuzzy matching and no invented fields.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or use case
+      description: What problem are you trying to solve? Who benefits from it?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: Describe the behavior you would like and how it fits the current architecture.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Other approaches or workarounds you have considered.
+  - type: textarea
+    id: references
+    attributes:
+      label: Official references
+      description: |
+        For new providers, rules or format fields, link to the official
+        specification or documentation that defines them.
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - New VEX provider
+        - New audit rule
+        - Trivy input
+        - Matching
+        - Cache or HTTP fetching
+        - CLI or reports
+        - Documentation or developer experience
+        - Other
+    validations:
+      required: true
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: Checklist
+      options:
+        - label: I searched existing issues and did not find a duplicate.
+          required: true
+        - label: This request uses official formats and does not rely on fuzzy or unverified matching.
+          required: true

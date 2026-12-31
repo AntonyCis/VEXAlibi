@@ -38,6 +38,13 @@ dev = ["pytest>=8"]
 [project.scripts]
 vexalibi = "vexalibi.cli:app"
 
+[project.urls]
+Homepage = "https://github.com/AntonyCis/VEXAlibi"
+Repository = "https://github.com/AntonyCis/VEXAlibi"
+Issues = "https://github.com/AntonyCis/VEXAlibi/issues"
+Changelog = "https://github.com/AntonyCis/VEXAlibi/blob/main/CHANGELOG.md"
+Security = "https://github.com/AntonyCis/VEXAlibi/security/policy"
+
 [tool.setuptools.packages.find]
 where = ["src"]
 

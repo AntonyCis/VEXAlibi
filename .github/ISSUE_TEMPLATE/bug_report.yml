@@ -1,0 +1,91 @@
+name: Bug report
+description: Report a crash, wrong output or incorrect behavior in VEXAlibi.
+title: "bug: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for helping improve VEXAlibi! Please remove tokens, internal
+        artifact names and any other sensitive data before submitting.
+        Do not use this form for security vulnerabilities: see SECURITY.md.
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: A clear and concise description of the bug.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+      description: |
+        Include the exact command and a minimal, sanitized Trivy snippet,
+        provider excerpt or cache setup that reproduces the issue.
+      placeholder: |
+        1. Run `vexalibi audit report.json --offline --cache cache.sqlite3`
+        2. ...
+      render: shell
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+      description: What did you expect to happen?
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+      description: What happened instead? Include the full error message or output if available.
+      render: text
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: VEXAlibi version
+      description: Output of `vexalibi --version`.
+      placeholder: vexalibi 0.1.0
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: Python version, operating system and how VEXAlibi is installed.
+      placeholder: Python 3.13.3, Windows 11, pip install -e .
+    validations:
+      required: true
+  - type: dropdown
+    id: provider
+    attributes:
+      label: Affected area
+      multiple: true
+      options:
+        - Trivy input
+        - Red Hat CSAF provider
+        - Ubuntu OpenVEX provider
+        - Matching
+        - Rule sin_razon
+        - Rule disputada
+        - Cache or HTTP fetching
+        - CLI or reports
+        - Documentation
+        - Other / not sure
+    validations:
+      required: true
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: Checklist
+      options:
+        - label: I searched existing issues and did not find a duplicate.
+          required: true
+        - label: I removed sensitive information from the report, logs and attachments.
+          required: true
+        - label: This is not a security vulnerability (those go through SECURITY.md).
+          required: true

@@ -1,5 +1,8 @@
 # VEXAlibi
 
+[![CI](https://github.com/AntonyCis/VEXAlibi/actions/workflows/ci.yml/badge.svg)](https://github.com/AntonyCis/VEXAlibi/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+
 > Audit CLI for VEX `not_affected` claims from Red Hat and Ubuntu against Trivy JSON reports.
 
 **VEXAlibi** es una CLI en Python que audita las declaraciones VEX `not_affected`
@@ -316,6 +319,24 @@ oficial. `tests/test_acceptance.py` cubre los cinco casos aprobados:
 4. Declaración respaldada por ambos proveedores y con razón → sin ítems.
 5. `httpd` (Red Hat) frente a `apache2` (Ubuntu), sin alias → sin ítems, con
    aviso de comparación no concluyente.
+
+## Comunidad y contribución
+
+Las contribuciones son bienvenidas. Antes de abrir un issue o un pull request,
+consulta:
+
+- [`CONTRIBUTING.md`](CONTRIBUTING.md): entorno de desarrollo, arquitectura,
+  guías para proveedores, reglas, emparejamiento, caché, pruebas y proceso de
+  pull requests.
+- [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md): código de conducta de la
+  comunidad (Contributor Covenant 2.1).
+- [`SECURITY.md`](SECURITY.md): cómo reportar vulnerabilidades de forma
+  privada.
+- [`CHANGELOG.md`](CHANGELOG.md): cambios notables del proyecto.
+
+Las plantillas de issues y de pull requests están en `.github/`. La integración
+continua (`.github/workflows/ci.yml`) ejecuta las pruebas en Python 3.12 y 3.13
+sobre Linux y Windows, y Dependabot vigila las dependencias semanalmente.
 
 ## Licencia
 
