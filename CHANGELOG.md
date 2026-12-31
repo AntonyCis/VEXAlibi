@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.1.0] - 2026-12-30
+## [0.1.0] - 2026-12-31
 
 ### Added
 
@@ -42,6 +42,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   fixtures for Trivy, Red Hat CSAF and Ubuntu OpenVEX.
 - Community documentation: README, CONTRIBUTING, Code of Conduct, Security
   Policy, issue forms, pull request template, CI workflow and Dependabot.
+- English README as the primary documentation, with a Spanish translation in
+  `README.es.md`.
 
 [Unreleased]: https://github.com/AntonyCis/VEXAlibi/compare/v0.1.0...HEAD
 [0.1.0]: https://github.com/AntonyCis/VEXAlibi/releases/tag/v0.1.0

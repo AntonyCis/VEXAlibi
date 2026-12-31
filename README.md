@@ -1,343 +1,347 @@
 # VEXAlibi
 
+**English** | [Español](README.es.md)
+
 [![CI](https://github.com/AntonyCis/VEXAlibi/actions/workflows/ci.yml/badge.svg)](https://github.com/AntonyCis/VEXAlibi/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
 > Audit CLI for VEX `not_affected` claims from Red Hat and Ubuntu against Trivy JSON reports.
 
-**VEXAlibi** es una CLI en Python que audita las declaraciones VEX `not_affected`
-de los catálogos oficiales de **Red Hat** (CSAF VEX 2.0) y **Ubuntu** (OpenVEX)
-a partir de un reporte JSON de [Trivy](https://trivy.dev), y señala las que
-conviene revisar.
+**VEXAlibi** is a Python CLI that audits VEX `not_affected` claims from the
+official **Red Hat** (CSAF VEX 2.0) and **Ubuntu** (OpenVEX) catalogs against a
+[Trivy](https://trivy.dev) JSON report and flags the claims worth reviewing.
 
-No sustituye a Trivy ni a los proveedores: VEXAlibi no decide si un CVE te
-afecta. Su objetivo es acotar la revisión humana de declaraciones que (a) no
-explican por qué el producto no está afectado, o (b) contradicen lo que otro
-proveedor publica para el mismo CVE y paquete fuente.
+It is not a replacement for Trivy or for the vendors: VEXAlibi does not decide
+whether a CVE affects you. Its purpose is to narrow human review to claims
+that (a) do not explain why the product is not affected, or (b) contradict
+what another vendor publishes for the same CVE and source package.
 
-> **v0.1**: solo emite los veredictos `sin_razon` y `disputada`. Los valores
-> `respaldada` y `retirada` existen en el enum `Verdict` como reserva para
-> versiones futuras, pero no se emiten.
+> **v0.1**: only emits the `sin_razon` and `disputada` verdicts. The values
+> `respaldada` and `retirada` exist in the `Verdict` enum as reserved for
+> future versions, but are not emitted.
+>
+> CLI messages, warnings and verdict names are currently in Spanish. They are
+> quoted literally in this document so you can match them against the output.
 
-## Requisitos
+## Requirements
 
-- Python 3.12 o superior (desarrollado y probado con 3.13).
-- Dependencias: `typer`, `pydantic`, `httpx`, `packageurl-python`, `rich`.
-- Solo para desarrollo: `pytest`.
+- Python 3.12 or newer (developed and tested on 3.13).
+- Dependencies: `typer`, `pydantic`, `httpx`, `packageurl-python`, `rich`.
+- Development only: `pytest`.
 
-## Instalación
+## Installation
 
-Desde la raíz del repositorio:
+From the repository root:
 
 ```bash
 python -m pip install -e .
-# Si el backend de build no está disponible aislado:
+# If the build backend cannot run in isolation:
 python -m pip install -e . --no-build-isolation --no-deps
 ```
 
-Para desarrollo:
+For development:
 
 ```bash
 python -m pip install -e ".[dev]"
 python -m pytest
 ```
 
-Sin instalar, también se puede ejecutar con `PYTHONPATH=src python -m vexalibi`.
+Without installing, you can also run it with
+`PYTHONPATH=src python -m vexalibi`.
 
-## Uso
+## Usage
 
 ```bash
 vexalibi --version
-vexalibi audit reporte-trivy.json
-vexalibi audit reporte-trivy.json --format json
-vexalibi audit reporte-trivy.json -f json -o reporte-vexalibi.json
-vexalibi audit reporte-trivy.json --offline --cache ./cache.sqlite3
-vexalibi audit reporte-trivy.json --refresh
+vexalibi audit trivy-report.json
+vexalibi audit trivy-report.json --format json
+vexalibi audit trivy-report.json -f json -o vexalibi-report.json
+vexalibi audit trivy-report.json --offline --cache ./cache.sqlite3
+vexalibi audit trivy-report.json --refresh
 vexalibi audit --help
 ```
 
-### Opciones de `audit`
+### `audit` options
 
-| Opción | Descripción |
+| Option | Description |
 | --- | --- |
-| `REPORT` | Ruta del reporte JSON de Trivy. Debe generarse con `trivy ... -f json`. Para auditar también los hallazgos ocultos por VEX, añade `--show-suppressed` al generar el reporte. |
-| `-f`, `--format table\|json` | Formato de salida. Por defecto `table`. |
-| `-o`, `--output PATH` | Escribe el reporte en un archivo UTF-8 (crea los directorios necesarios). El aviso de confirmación va a stderr. |
-| `--cache PATH` | Ruta de la base SQLite de caché. Por defecto, la ubicación de caché del sistema (ver abajo). |
-| `--offline` | Usa solo documentos ya presentes en la caché; no hace peticiones de red. |
-| `--refresh` | Revalida contra los proveedores aunque la caché esté fresca. Excluyente con `--offline`. |
+| `REPORT` | Path to the Trivy JSON report. Generate it with `trivy ... -f json`. To also audit findings hidden by VEX, add `--show-suppressed` when generating the report. |
+| `-f`, `--format table\|json` | Output format. Defaults to `table`. |
+| `-o`, `--output PATH` | Writes the report to a UTF-8 file (creating parent directories if needed). The confirmation message goes to stderr. |
+| `--cache PATH` | Path to the SQLite cache database. Defaults to the platform cache location (see below). |
+| `--offline` | Uses only documents already present in the cache; makes no network requests. |
+| `--refresh` | Revalidates against the providers even if the cache is fresh. Mutually exclusive with `--offline`. |
 
-### Códigos de salida
+### Exit codes
 
-| Código | Significado |
+| Code | Meaning |
 | --- | --- |
-| `0` | Auditoría completada (aunque haya ítems para revisar o avisos). |
-| `2` | Error de uso o de entrada: opciones excluyentes, reporte inexistente, JSON de Trivy inválido, error de E/S o de caché. |
+| `0` | Audit completed (even if there are items to review or warnings). |
+| `2` | Usage or input error: mutually exclusive options, missing report, invalid Trivy JSON, I/O or cache error. |
 
-### Caché
+### Cache
 
-La caché es una base SQLite con una tabla `provider_documents` cuya clave es
-`(provider, cve)`. Guarda el documento crudo y sus metadatos (`url`, `etag`,
+The cache is a SQLite database with a `provider_documents` table keyed by
+`(provider, cve)`. It stores the raw document and its metadata (`url`, `etag`,
 `last_modified`, `fetched_at`, `http_status`, `content_type`, `content_sha256`,
-`body`). **No se cachean veredictos**: cada ejecución vuelve a parsear y evaluar
-los documentos, de modo que un cambio de reglas no queda oculto por la caché.
+`body`). **Verdicts are not cached**: every run parses and evaluates the
+documents again, so a change in rules cannot be hidden by the cache.
 
-- Ruta por defecto: `%LOCALAPPDATA%\vexalibi\cache.sqlite3` en Windows;
-  `$XDG_CACHE_HOME/vexalibi/cache.sqlite3` o `~/.cache/vexalibi/cache.sqlite3`
-  en el resto. La variable de entorno `VEXALIBI_CACHE_DB` la sobrescribe.
-- TTL de 24 h. Pasado ese tiempo se revalida con `If-None-Match` /
-  `If-Modified-Since`: un `304` refresca la marca de tiempo sin descargar de
-  nuevo; un `200` reemplaza el documento.
-- Un `404` **no se cachea** (el documento puede publicarse más tarde). Un
-  documento descargado que no pasa la validación de formato tampoco se cachea.
-- Ante un error de red, HTTP (distinto de 404) o un documento inválido, si hay
-  una copia válida en caché se usa como respaldo y se emite un aviso. Sin copia
-  en caché, la consulta de ese proveedor queda como `error` en `provider_status`
-  y el aviso correspondiente, sin interrumpir la auditoría.
-- `--offline` solo considera utilizables las entradas con `http_status == 200`.
-  Si falta el documento, el estado es `not_found` con el mensaje
-  «sin documento en caché (modo offline)».
+- Default path: `%LOCALAPPDATA%\vexalibi\cache.sqlite3` on Windows;
+  `$XDG_CACHE_HOME/vexalibi/cache.sqlite3` or `~/.cache/vexalibi/cache.sqlite3`
+  elsewhere. The `VEXALIBI_CACHE_DB` environment variable overrides it.
+- 24 h TTL. After that, documents are revalidated with `If-None-Match` /
+  `If-Modified-Since`: a `304` refreshes the timestamp without downloading
+  again; a `200` replaces the document.
+- A `404` is **not cached** (the document may be published later). A downloaded
+  document that fails format validation is not cached either.
+- On a network error, an HTTP error (other than 404) or an invalid document,
+  a valid cached copy is used as a fallback and a warning is emitted. Without a
+  cached copy, that provider lookup becomes `error` in `provider_status` with
+  the corresponding warning, without interrupting the audit.
+- `--offline` only considers entries with `http_status == 200` usable. If the
+  document is missing, the status is `not_found` with the message
+  `sin documento en caché (modo offline)`.
 
-## Qué revisa VEXAlibi
+## What VEXAlibi reviews
 
-### Flujo
+### Flow
 
-1. Lee `Results[].Vulnerabilities[]` y también
-   `Results[].ExperimentalModifiedFindings[]` con `Type == "vulnerability"`
-   (hallazgos ocultos por VEX cuando Trivy se ejecutó con `--show-suppressed`).
-   Los hallazgos se normalizan a `ObservedFinding` y se deduplican por CVE y
-   componente (mismo PURL canónico, o misma combinación de paquete y tipo
-   cuando no hay PURL utilizable).
-2. Para cada CVE distinto consulta el documento VEX oficial de cada proveedor
-   (caché o HTTP) y lo parsea a declaraciones normalizadas `VexClaim` (una por
-   producto).
-3. Selecciona únicamente las declaraciones `not_affected` que cubren
-   directamente un componente del reporte.
-4. Ejecuta las reglas `sin_razon` y `disputada` sobre cada declaración
-   seleccionada.
-5. Construye un `ReviewFinding` por cada par (declaración, veredicto) e
-   informa avisos de cobertura y comparación.
-6. Emite una tabla legible o un JSON (`schema_version: "vexalibi.report.v0.1"`).
+1. Reads `Results[].Vulnerabilities[]` and also
+   `Results[].ExperimentalModifiedFindings[]` with `Type == "vulnerability"`
+   (findings hidden by VEX when Trivy ran with `--show-suppressed`). Findings
+   are normalized to `ObservedFinding` and deduplicated by CVE and component
+   (same canonical PURL, or same package and type combination when no usable
+   PURL is available).
+2. For each distinct CVE, fetches the official VEX document from each provider
+   (cache or HTTP) and parses it into normalized `VexClaim` records (one per
+   product).
+3. Selects only the `not_affected` claims that directly cover a component in
+   the report.
+4. Runs the `sin_razon` and `disputada` rules on each selected claim.
+5. Builds one `ReviewFinding` per (claim, verdict) pair and reports coverage
+   and comparison warnings.
+6. Emits a readable table or JSON (`schema_version: "vexalibi.report.v0.1"`).
 
-Los avisos no son veredictos. Por ejemplo, «Cobertura: ninguna declaración
-`not_affected` cubre los hallazgos de …» indica que no hay nada que auditar
-para ese CVE, no que el CVE sea seguro.
+Warnings are not verdicts. For example, `Cobertura: ninguna declaración
+not_affected cubre los hallazgos de …` means there is nothing to audit for
+that CVE, not that the CVE is safe.
 
-### Regla `sin_razon`
+### Rule `sin_razon`
 
-Se emite cuando una declaración `not_affected` que cubre el componente **no
-aporta ninguna razón utilizable**. Hay razón utilizable si existe:
+Emitted when a `not_affected` claim that covers the component **provides no
+usable reason**. A usable reason exists when either of these is present:
 
-- una justificación VEX reconocida aplicable al producto:
+- a recognized VEX justification applicable to the product:
   `component_not_present`, `vulnerable_code_not_present`,
   `vulnerable_code_not_in_execute_path`,
-  `vulnerable_code_cannot_be_controlled_by_adversary` o
-  `inline_mitigations_already_exist`; o
-- un `impact_statement` (OpenVEX) o `threats[]` de categoría `impact` (CSAF)
-  no vacío que no sea únicamente una palabra de severidad aislada
-  (`Moderate`, `High`, etc.). Frases como `Moderate severity` sí cuentan como
-  texto, pero una etiqueta estructurada siempre es preferible.
+  `vulnerable_code_cannot_be_controlled_by_adversary` or
+  `inline_mitigations_already_exist`; or
+- a non-empty `impact_statement` (OpenVEX) or `threats[]` entry with category
+  `impact` (CSAF) that is not just a standalone severity word (`Moderate`,
+  `High`, etc.). Phrases such as `Moderate severity` do count as text, but a
+  structured label is always preferable.
 
-`status_notes` y las notas del CVE no sustituyen a la justificación ni al
-impacto. Una etiqueta estructurada como `vulnerable_code_not_present` cuenta
-aunque sea genérica.
+`status_notes` and CVE notes do not replace the justification or the impact
+statement. A structured label such as `vulnerable_code_not_present` counts even
+though it is generic.
 
-En el JSON de salida, los ítems `sin_razon` incluyen la evidencia de los campos
-ausentes (`FIELD_ABSENT`) y, si los hay, de los textos de impacto presentes que
-se descartaron por ser solo severidad (`FIELD_PRESENT`).
+In the JSON output, `sin_razon` items include evidence for missing fields
+(`FIELD_ABSENT`) and, when present, for impact texts that were rejected because
+they were only a severity word (`FIELD_PRESENT`).
 
-### Regla `disputada`
+### Rule `disputada`
 
-Se emite cuando otro proveedor contradice la declaración `not_affected` para el
-mismo CVE y paquete fuente:
+Emitted when another vendor contradicts the `not_affected` claim for the same
+CVE and source package:
 
-- Se compara en `(CVE, nombre de paquete fuente normalizado)`. **No** se
-  comparan versiones, releases ni arquitecturas.
-- El agregado del otro proveedor debe ser `vulnerable`: al menos una
-  declaración `affected` o `fixed`, y ninguna `not_affected` ni
-  `under_investigation` para esa clave. `no_afectado`, `mixto`,
-  `en_investigacion` y `sin_declaracion` no producen `disputada`.
-- Se excluye la declaración objetivo si su única justificación es
-  `component_not_present` (que un componente no esté incluido no contradice
-  que otro proveedor lo tenga en su producto).
-- Sin una clave de paquete fuente común no hay `disputada`; se emite el aviso
-  «Comparación no concluyente…».
+- Comparison is done on `(CVE, normalized source package name)`. Versions,
+  releases and architectures are **not** compared.
+- The other vendor's aggregate must be `vulnerable`: at least one `affected` or
+  `fixed` claim, and no `not_affected` or `under_investigation` claim for that
+  key. `no_afectado`, `mixto`, `en_investigacion` and `sin_declaracion` do not
+  produce `disputada`.
+- The target claim is excluded if its only justification is
+  `component_not_present` (a component not being included does not contradict
+  another vendor shipping it in their product).
+- Without a shared source package key there is no `disputada`; the warning
+  `Comparación no concluyente…` is emitted instead.
 
-La regla es deliberadamente conservadora: una divergencia no implica
-necesariamente un error, porque pueden diferir versiones o parches entre
-distribuciones. El ítem incluye las declaraciones contrarias en
-`counter_claims` y evidencia `COMPARISON` y `FIELD_PRESENT`.
+The rule is deliberately conservative: a divergence does not necessarily mean
+an error, because versions or patches may differ across distributions. The
+item includes the opposing claims in `counter_claims` and `COMPARISON` and
+`FIELD_PRESENT` evidence.
 
-Si una misma declaración cumple ambas reglas, aparecen **dos** ítems con el
-mismo `claim_id` (uno por veredicto), cada uno con su propia evidencia.
+If the same claim matches both rules, **two** items appear with the same
+`claim_id` (one per verdict), each with its own evidence.
 
-### Emparejamiento directo con el hallazgo
+### Direct matching against the finding
 
-- La declaración cubre el componente comparando PURLs: tipo, namespace,
-  nombre, versión y los cualificadores relevantes (`arch`, `distro`, `epoch`).
-  Un cualificador ausente en la declaración funciona como comodín; si está
-  presente, el hallazgo debe coincidir.
-- Un PURL de declaración sin versión no cubre hallazgos (no se asume versión).
-- Para paquetes `deb` de Ubuntu, `distro` se normaliza entre versión y nombre
-  en clave: `ubuntu-22.04`, `22.04` y `jammy` son equivalentes. Trivy suele
-  emitir `distro=ubuntu-22.04` y los VEX de Ubuntu usan `jammy`.
-- Ubuntu toma los PURLs de `products[]` (`@id` o `identifiers.purl`).
-- Red Hat resuelve los PURLs de componentes desde `product_tree`
-  (`branches` y `relationships`); los PURLs de plataforma y los CPE se
-  conservan como evidencia, pero no cubren paquetes.
-- Si un hallazgo no tiene PURL o es inválido, se avisa y no se emite
-  veredicto para él.
+- A claim covers a component by comparing PURLs: type, namespace, name,
+  version and the relevant qualifiers (`arch`, `distro`, `epoch`). A qualifier
+  missing from the claim acts as a wildcard; if present, the finding must
+  match it.
+- A claim PURL without a version does not cover findings (no version is
+  assumed).
+- For Ubuntu `deb` packages, `distro` is normalized between version and
+  codename: `ubuntu-22.04`, `22.04` and `jammy` are equivalent. Trivy usually
+  emits `distro=ubuntu-22.04`, while Ubuntu VEX documents use `jammy`.
+- Ubuntu uses the PURLs from `products[]` (`@id` or `identifiers.purl`).
+- Red Hat resolves component PURLs from `product_tree` (`branches` and
+  `relationships`); platform PURLs and CPEs are kept as evidence but do not
+  cover packages.
+- If a finding has no PURL or an invalid one, a warning is emitted and no
+  verdict is produced for it.
 
-### Emparejamiento entre proveedores
+### Cross-vendor matching
 
-Los nombres de paquete fuente se normalizan a minúsculas. Existe una tabla
-explícita `SOURCE_ALIASES` en `src/vexalibi/matching.py`, **vacía en v0.1 a
-propósito**: no se asumen equivalencias no verificadas ni se hace coincidencia
-difusa. Por ejemplo, `openssh` ↔ `openssh` es comparable; `httpd` ↔ `apache2`
-no lo es y produce un aviso de comparación no concluyente. Añadir un alias
-exige una prueba que lo respalde.
+Source package names are normalized to lowercase. An explicit
+`SOURCE_ALIASES` table exists in `src/vexalibi/matching.py`, **intentionally
+empty in v0.1**: unverified equivalences are not assumed and no fuzzy matching
+is performed. For example, `openssh` ↔ `openssh` is comparable; `httpd` ↔
+`apache2` is not and produces a comparison-inconclusive warning. Adding an
+alias requires a test backing it.
 
-### Avisos de cobertura
+### Coverage warnings
 
-`service.py` añade avisos cuando:
+`service.py` adds warnings when:
 
-- un CVE tiene hallazgos pero ninguna declaración `not_affected` los cubre
+- a CVE has findings but no `not_affected` claim covers them
   (`Cobertura: ninguna declaración not_affected cubre los hallazgos de …`);
-- una declaración objetivo no tiene clave fuente común con las declaraciones
-  del otro proveedor para ese CVE (`Comparación no concluyente para …`). Si el
-  otro proveedor no tiene documento o no publica declaraciones para ese CVE,
-  simplemente no hay contraste y no se añade este aviso.
+- a target claim has no source key in common with the other vendor's claims
+  for that CVE (`Comparación no concluyente para …`). If the other vendor has
+  no document or publishes no claims for that CVE, there is simply no contrast
+  and this warning is not added.
 
-Los avisos se deduplican preservando el orden.
+Warnings are deduplicated preserving order.
 
-## Proveedores y formatos
+## Providers and formats
 
-| Proveedor | Formato | URL oficial |
+| Provider | Format | Official URL |
 | --- | --- | --- |
 | Red Hat | CSAF VEX 2.0 (`csaf_vex`) | `https://security.access.redhat.com/data/csaf/v2/vex/{YYYY}/cve-{YYYY}-{NNNN}.json` |
 | Ubuntu | OpenVEX | `https://raw.githubusercontent.com/canonical/ubuntu-security-notices/main/vex/cve/{YYYY}/{CVE-YYYY-NNNN}.json` |
 
-Solo se usan campos documentados oficialmente por Trivy, CSAF y OpenVEX; los
-detalles de cada mapeo están en `src/vexalibi/providers/redhat.py` y
+Only fields officially documented by Trivy, CSAF and OpenVEX are used; the
+details of each mapping are in `src/vexalibi/providers/redhat.py` and
 `src/vexalibi/providers/ubuntu.py`.
 
-- **CSAF (Red Hat)**: `document.category` debe ser `csaf_vex`;
-  `product_status.known_not_affected`, `known_affected`, `fixed` y
-  `under_investigation`; `flags[].label` como justificación (solo para sus
-  `product_ids`); `threats[]` con `category == "impact"` como explicación
-  (solo para sus `product_ids`); `notes[]` como contexto. Las etiquetas de
-  `flags` desconocidas se ignoran con aviso. Los productos se resuelven por
-  `product_tree.branches` y `relationships` (con protección ante ciclos).
-- **OpenVEX (Ubuntu)**: `@context` debe declarar `openvex.dev/ns`; cada
-  `statements[]` aporta `status`, `justification`, `impact_statement` y
-  `status_notes`; los productos salen de `products[].@id` e
-  `identifiers.purl`; el CVE de `vulnerability.name`. Un statement sin
-  productos se omite con aviso. El nombre de paquete fuente se infiere del PURL
-  `arch=source` del mismo statement cuando es inequívoco (misma versión y
-  release normalizada).
+- **CSAF (Red Hat)**: `document.category` must be `csaf_vex`;
+  `product_status.known_not_affected`, `known_affected`, `fixed` and
+  `under_investigation`; `flags[].label` as justification (only for its
+  `product_ids`); `threats[]` with `category == "impact"` as explanation (only
+  for its `product_ids`); `notes[]` as context. Unknown `flags` labels are
+  ignored with a warning. Products are resolved through
+  `product_tree.branches` and `relationships` (with cycle protection).
+- **OpenVEX (Ubuntu)**: `@context` must declare `openvex.dev/ns`; each
+  `statements[]` entry provides `status`, `justification`, `impact_statement`
+  and `status_notes`; products come from `products[].@id` and
+  `identifiers.purl`; the CVE comes from `vulnerability.name`. A statement
+  without products is skipped with a warning. The source package name is
+  inferred from the statement's `arch=source` PURL when unambiguous (same
+  version and normalized release).
 
-No se confía en el campo aplanado `Statement` / `Source` de Trivy: Trivy
-guarda solo el último estado VEX por hallazgo, en OpenVEX `Statement` es el
-`justification` (perdiendo `impact_statement` y `status_notes`) y en CSAF es el
-primer `threat` de impacto (en Red Hat suele ser solo `"Moderate"`), y `Source`
-no es un identificador canónico de proveedor. Por eso VEXAlibi consulta los
-catálogos oficiales.
+VEXAlibi does not rely on Trivy's flattened `Statement` / `Source` fields:
+Trivy keeps only the last VEX state per finding; in OpenVEX `Statement` is the
+`justification` (losing `impact_statement` and `status_notes`) and in CSAF it
+is the first impact `threat` (often just `"Moderate"` in Red Hat), and `Source`
+is not a canonical provider identifier. That is why VEXAlibi queries the
+official catalogs.
 
-## Arquitectura
+## Architecture
 
 ```text
 src/vexalibi/
-├── cli.py               # CLI Typer (audit, --version)
-├── service.py           # Orquestación: entrada → documentos → reglas → reporte
-├── cache.py             # Caché SQLite (provider_documents)
-├── matching.py          # PURLs, cobertura, normalización de distro, claves fuente
+├── cli.py               # Typer CLI (audit, --version)
+├── service.py           # Orchestration: input → documents → rules → report
+├── cache.py             # SQLite cache (provider_documents)
+├── matching.py          # PURLs, coverage, distro normalization, source keys
 ├── models/
-│   ├── trivy.py         # Modelos del reporte de Trivy
+│   ├── trivy.py         # Trivy report models
 │   ├── findings.py      # Component, ObservedFinding
 │   ├── vex.py           # ProviderDocument, VexClaim, ClaimProduct, SourceRef, enums
-│   └── audit.py         # AuditContext/Report, Evidence, ReviewFinding, salida
-├── inputs/trivy.py      # Adaptador de entrada Trivy
+│   └── audit.py         # AuditContext/Report, Evidence, ReviewFinding, output models
+├── inputs/trivy.py      # Trivy input adapter
 ├── providers/
-│   ├── base.py          # Interfaz VexProvider, descarga, caché, fallback
-│   ├── redhat.py        # Parser CSAF VEX 2.0
-│   └── ubuntu.py        # Parser OpenVEX
+│   ├── base.py          # VexProvider interface, fetching, cache, fallback
+│   ├── redhat.py        # CSAF VEX 2.0 parser
+│   └── ubuntu.py        # OpenVEX parser
 ├── rules/
 │   ├── base.py          # Rule, RuleHit, AuditContext, ComparisonAssessment
-│   ├── sin_razon.py     # Regla sin_razon
-│   ├── disputada.py     # Regla disputada
-│   └── registry.py      # Reglas activas en v0.1
+│   ├── sin_razon.py     # sin_razon rule
+│   ├── disputada.py     # disputada rule
+│   └── registry.py      # Active rules in v0.1
 └── reports/
-    ├── json_report.py   # Serialización JSON del AuditReport
-    └── table.py         # Tabla Rich (marco ASCII, salida cp1252-segura)
+    ├── json_report.py   # AuditReport JSON serialization
+    └── table.py         # Rich table (ASCII box, cp1252-safe output)
 ```
 
-Cada capa es extensible sin tocar las demás: un proveedor nuevo implementa
-`VexProvider` y produce `VexClaim`; una regla nueva implementa `Rule` y se
-registra en `rules/registry.py`; un formato de salida nuevo consume
+Each layer is extensible without touching the others: a new provider
+implements `VexProvider` and produces `VexClaim`; a new rule implements `Rule`
+and is registered in `rules/registry.py`; a new output format consumes
 `AuditReport`.
 
-### Modelo de salida
+### Output model
 
-`AuditReport` contiene `schema_version`, `tool_version`, `generated_at`,
+`AuditReport` contains `schema_version`, `tool_version`, `generated_at`,
 `input` (`path`, `sha256`, `artifact_name`, `artifact_type`), `summary`
 (`findings`, `unique_cves`, `claims_evaluated`, `review_items`, `sin_razon`,
 `disputada`), `items` (`ReviewFinding[]`), `provider_status` (`provider`,
-`cve`, `status`, `document_url`, `message`, `claims`) y `warnings`.
+`cve`, `status`, `document_url`, `message`, `claims`) and `warnings`.
 
-`claims_evaluated` cuenta las declaraciones `not_affected` que cubren algún
-hallazgo y fueron evaluadas por las reglas; `review_items` cuenta los ítems
-emitidos (una declaración puede generar dos ítems).
+`claims_evaluated` counts the `not_affected` claims that cover a finding and
+were evaluated by the rules; `review_items` counts the emitted items (one claim
+can produce two items).
 
-## Limitaciones conocidas (v0.1)
+## Known limitations (v0.1)
 
-- Solo Red Hat y Ubuntu; solo reportes JSON de Trivy.
-- Solo se emiten `sin_razon` y `disputada`.
-- Sin alias de paquetes fuente entre distribuciones (`SOURCE_ALIASES` vacía).
-- Sin coincidencia difusa de paquetes ni de versiones.
-- Solo se auditan declaraciones `not_affected` que cubren directamente un
-  componente del reporte mediante PURL; sin PURL no hay veredicto.
-- Un reporte de Trivy filtrado con VEX y sin `--show-suppressed` no incluye los
-  hallazgos ocultos, por lo que no pueden auditarse.
-- La inferencia de paquete fuente en OpenVEX depende de que el statement
-  incluya el PURL `arch=source`; si es ambiguo, no se infiere.
+- Only Red Hat and Ubuntu; only Trivy JSON reports.
+- Only `sin_razon` and `disputada` are emitted.
+- No source package aliases across distributions (`SOURCE_ALIASES` is empty).
+- No fuzzy package or version matching.
+- Only `not_affected` claims that directly cover a report component through a
+  PURL are audited; without a PURL there is no verdict.
+- A Trivy report filtered with VEX and without `--show-suppressed` does not
+  include hidden findings, so they cannot be audited.
+- OpenVEX source package inference depends on the statement including the
+  `arch=source` PURL; if it is ambiguous, nothing is inferred.
 
-## Pruebas
+## Tests
 
 ```bash
 python -m pytest
 ```
 
-Las pruebas no usan red: los documentos se sirven con `httpx.MockTransport` o
-desde una caché SQLite precargada con fixtures sintéticas de estructura
-oficial. `tests/test_acceptance.py` cubre los cinco casos aprobados:
+Tests do not use the network: documents are served with `httpx.MockTransport`
+or from a SQLite cache preloaded with synthetic fixtures that mirror official
+structures. `tests/test_acceptance.py` covers the five approved cases:
 
-1. `not_affected` sin justificación ni explicación → `sin_razon`.
-2. `not_affected` de Ubuntu con justificación e impacto frente a `fixed` de
-   Red Hat para el mismo paquete fuente → `disputada`.
-3. CVE sin declaración `not_affected` que cubra el paquete → sin veredicto,
-   con aviso de cobertura.
-4. Declaración respaldada por ambos proveedores y con razón → sin ítems.
-5. `httpd` (Red Hat) frente a `apache2` (Ubuntu), sin alias → sin ítems, con
-   aviso de comparación no concluyente.
+1. `not_affected` without justification or explanation → `sin_razon`.
+2. Ubuntu `not_affected` with justification and impact against Red Hat `fixed`
+   for the same source package → `disputada`.
+3. CVE with no `not_affected` claim covering the package → no verdict, with a
+   coverage warning.
+4. Claim supported by both vendors and with a reason → no items.
+5. `httpd` (Red Hat) against `apache2` (Ubuntu), with no alias → no items,
+   with a comparison-inconclusive warning.
 
-## Comunidad y contribución
+## Community and contributing
 
-Las contribuciones son bienvenidas. Antes de abrir un issue o un pull request,
-consulta:
+Contributions are welcome. Before opening an issue or a pull request, please
+read:
 
-- [`CONTRIBUTING.md`](CONTRIBUTING.md): entorno de desarrollo, arquitectura,
-  guías para proveedores, reglas, emparejamiento, caché, pruebas y proceso de
-  pull requests.
-- [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md): código de conducta de la
-  comunidad (Contributor Covenant 2.1).
-- [`SECURITY.md`](SECURITY.md): cómo reportar vulnerabilidades de forma
-  privada.
-- [`CHANGELOG.md`](CHANGELOG.md): cambios notables del proyecto.
+- [`CONTRIBUTING.md`](CONTRIBUTING.md): development setup, architecture,
+  guidelines for providers, rules, matching, cache, tests and the pull request
+  process.
+- [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md): community code of conduct
+  (Contributor Covenant 2.1).
+- [`SECURITY.md`](SECURITY.md): how to report vulnerabilities privately.
+- [`CHANGELOG.md`](CHANGELOG.md): notable project changes.
 
-Las plantillas de issues y de pull requests están en `.github/`. La integración
-continua (`.github/workflows/ci.yml`) ejecuta las pruebas en Python 3.12 y 3.13
-sobre Linux y Windows, y Dependabot vigila las dependencias semanalmente.
+Issue and pull request templates live in `.github/`. Continuous integration
+(`.github/workflows/ci.yml`) runs the tests on Python 3.12 and 3.13 on Linux
+and Windows, and Dependabot monitors dependencies weekly.
 
-## Licencia
+## License
 
-MIT. Consulta `LICENSE`.
+MIT. See `LICENSE`.
