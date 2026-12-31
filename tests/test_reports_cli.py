@@ -334,10 +334,25 @@ def test_cli_invalid_trivy_report_exits_with_code_2(tmp_path):
 
 
 def test_cli_nonexistent_report_is_rejected(tmp_path):
-    result = runner.invoke(app, ["audit", str(tmp_path / "no-existe.json")])
+    missing = tmp_path / "no-existe.json"
+
+    result = runner.invoke(app, ["audit", str(missing)])
 
     assert result.exit_code == 2
-    assert "no-existe.json" in _combined(result)
+    assert result.stdout == ""
+    assert f"Error: el reporte de Trivy no existe: {missing}" in result.stderr
+    assert "\x1b[" not in result.stderr
+
+
+def test_cli_directory_instead_of_report_is_rejected(tmp_path):
+    directory = tmp_path / "carpeta"
+    directory.mkdir()
+
+    result = runner.invoke(app, ["audit", str(directory)])
+
+    assert result.exit_code == 2
+    assert result.stdout == ""
+    assert f"Error: el reporte de Trivy no es un archivo: {directory}" in result.stderr
 
 
 def test_cli_offline_with_empty_cache_reports_coverage_without_crashing(tmp_path):

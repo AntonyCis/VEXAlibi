@@ -38,7 +38,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   evidence, counter-claims, provider status, summaries and coverage warnings.
 - Typer CLI: `vexalibi audit` with `--format`, `--output`, `--cache`,
   `--offline`, `--refresh` and `--version`.
-- Offline test suite (208 tests) including five acceptance cases and synthetic
+- Offline test suite (209 tests) including five acceptance cases and synthetic
   fixtures for Trivy, Red Hat CSAF and Ubuntu OpenVEX.
 - Community documentation: README, CONTRIBUTING, Code of Conduct, Security
   Policy, issue forms, pull request template, CI workflow and Dependabot.

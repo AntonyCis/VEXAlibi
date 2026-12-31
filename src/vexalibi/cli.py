@@ -78,9 +78,6 @@ def audit(
     report: Annotated[
         Path,
         typer.Argument(
-            exists=True,
-            dir_okay=False,
-            readable=True,
             help="Reporte JSON de Trivy (crudo o con --show-suppressed).",
         ),
     ],
@@ -117,6 +114,16 @@ def audit(
 
     if offline and refresh:
         typer.echo("Error: --offline y --refresh son excluyentes.", err=True)
+        raise typer.Exit(code=2)
+
+    # Validación propia en lugar de ``exists=True``/``dir_okay=False`` de Typer:
+    # el panel de error de Click parte las rutas largas en varias líneas, lo que
+    # vuelve ilegible el mensaje (y frágil cualquier comprobación sobre él).
+    if not report.exists():
+        typer.echo(f"Error: el reporte de Trivy no existe: {report}", err=True)
+        raise typer.Exit(code=2)
+    if not report.is_file():
+        typer.echo(f"Error: el reporte de Trivy no es un archivo: {report}", err=True)
         raise typer.Exit(code=2)
 
     cache_path = cache if cache is not None else default_cache_path()
