@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Sequence
@@ -41,8 +42,26 @@ from vexalibi.models.vex import (
 from vexalibi.providers.base import FetchOutcome, VexProvider
 from vexalibi.providers.redhat import RedHatCSAFProvider
 from vexalibi.providers.ubuntu import UbuntuOpenVEXProvider
-from vexalibi.rules.base import AuditContext, ComparisonAssessment, Rule, RuleHit
+from vexalibi.rules.base import (
+    AuditContext,
+    ComparisonAssessment,
+    RetirementAssessment,
+    Rule,
+    RuleHit,
+)
 from vexalibi.rules.registry import default_rules
+from vexalibi.rules.retirada import (
+    effective_claims_for_document,
+    retirement_for_current_claim,
+    retirement_for_previous_claim,
+)
+
+
+@dataclass(frozen=True)
+class _TargetPlan:
+    claim: VexClaim
+    covered_findings: tuple[ObservedFinding, ...]
+    retirement: RetirementAssessment | None = None
 
 
 def _dedupe(items: list[str]) -> list[str]:
@@ -111,6 +130,9 @@ def _review_finding(
         declaration=summarize_claim(claim),
         evidence=hit.evidence,
         counter_claims=[summarize_claim(counter) for counter in hit.counter_claims],
+        supporting_claims=[
+            summarize_claim(supporting) for supporting in hit.supporting_claims
+        ],
     )
 
 
@@ -154,6 +176,7 @@ def audit_bytes(
         warnings.append("El reporte de Trivy no contiene CVE auditables.")
 
     docs: dict[tuple[ProviderId, str], ProviderDocument] = {}
+    previous_docs: dict[tuple[ProviderId, str], tuple[ProviderDocument, bool]] = {}
     provider_statuses: list[ProviderStatus] = []
 
     client_manager = (
@@ -177,6 +200,11 @@ def audit_bytes(
                     document = outcome.document
                     if document is not None:
                         docs[(provider.provider_id, cve)] = document
+                    if outcome.previous_document is not None:
+                        previous_docs[(provider.provider_id, cve)] = (
+                            outcome.previous_document,
+                            outcome.status == FetchStatus.NOT_FOUND,
+                        )
                     provider_statuses.append(
                         ProviderStatus(
                             provider=provider.provider_id,
@@ -201,11 +229,14 @@ def audit_bytes(
                             )
 
     claims_by_key: dict[tuple[ProviderId, str], list[VexClaim]] = {
-        (provider_id, cve): document.claims
+        (provider_id, cve): effective_claims_for_document(list(document.claims))
         for (provider_id, cve), document in docs.items()
     }
 
-    targets: list[tuple[VexClaim, list[ObservedFinding]]] = []
+    plans: list[_TargetPlan] = []
+
+    # Declaraciones vigentes en los documentos actuales. Algunas pueden estar
+    # retiradas por un statement posterior del mismo OpenVEX.
     for provider in active_providers:
         for cve in cves:
             document = docs.get((provider.provider_id, cve))
@@ -220,18 +251,60 @@ def audit_bytes(
                     for finding in cve_findings
                     if claim_covers_finding(claim, finding)
                 ]
-                if covered:
-                    targets.append((claim, covered))
+                if not covered:
+                    continue
+                plans.append(
+                    _TargetPlan(
+                        claim=claim,
+                        covered_findings=tuple(covered),
+                        retirement=retirement_for_current_claim(
+                            claim, list(document.claims)
+                        ),
+                    )
+                )
 
-    targets.sort(
-        key=lambda pair: (
-            provider_order.get(pair[0].provider, 99),
-            pair[0].cve,
-            pair[0].claim_id,
+    # Declaraciones not_affected de una copia previa en caché que ahora están
+    # retiradas (documento revisado o dejó de publicarse con HTTP 404).
+    for (provider_id, cve), (previous_doc, not_published) in previous_docs.items():
+        cve_findings = findings_by_cve.get(cve, [])
+        if not cve_findings:
+            continue
+        current_doc = docs.get((provider_id, cve))
+        current_claims = list(current_doc.claims) if current_doc is not None else []
+        for previous_claim in previous_doc.claims:
+            if previous_claim.status != VexStatus.NOT_AFFECTED:
+                continue
+            covered = [
+                finding
+                for finding in cve_findings
+                if claim_covers_finding(previous_claim, finding)
+            ]
+            if not covered:
+                continue
+            assessment = retirement_for_previous_claim(
+                previous_claim,
+                current_claims,
+                not_published=not_published,
+            )
+            if assessment is None:
+                continue
+            plans.append(
+                _TargetPlan(
+                    claim=previous_claim,
+                    covered_findings=tuple(covered),
+                    retirement=assessment,
+                )
+            )
+
+    plans.sort(
+        key=lambda plan: (
+            provider_order.get(plan.claim.provider, 99),
+            plan.claim.cve,
+            plan.claim.claim_id,
         )
     )
 
-    covered_cves = {claim.cve for claim, _ in targets}
+    covered_cves = {plan.claim.cve for plan in plans}
     for cve in cves:
         if cve in covered_cves:
             continue
@@ -247,7 +320,35 @@ def audit_bytes(
         )
 
     items: list[ReviewFinding] = []
-    for target_claim, covered_findings in targets:
+    for plan in plans:
+        target_claim = plan.claim
+        covered_findings = list(plan.covered_findings)
+
+        if plan.retirement is not None:
+            # ``retirada`` es excluyente: no se aplican otras reglas a una
+            # declaración que dejó de estar vigente.
+            context = AuditContext(
+                target_claim=target_claim,
+                covered_findings=plan.covered_findings,
+                comparisons=(),
+                retirement=plan.retirement,
+            )
+            for rule in active_rules:
+                if rule.verdict != Verdict.RETIRADA:
+                    continue
+                hit = rule.evaluate(context)
+                if hit is None:
+                    continue
+                items.append(
+                    _review_finding(
+                        claim=target_claim,
+                        covered_findings=covered_findings,
+                        hit=hit,
+                        rule=rule,
+                    )
+                )
+            continue
+
         target_keys = source_keys_for_claim(target_claim)
         comparisons: list[ComparisonAssessment] = []
 
@@ -290,7 +391,7 @@ def audit_bytes(
 
         context = AuditContext(
             target_claim=target_claim,
-            covered_findings=tuple(covered_findings),
+            covered_findings=plan.covered_findings,
             comparisons=tuple(comparisons),
         )
         for rule in active_rules:
@@ -306,13 +407,19 @@ def audit_bytes(
                 )
             )
 
+    sin_razon = sum(1 for item in items if item.verdict == Verdict.SIN_RAZON)
+    disputada = sum(1 for item in items if item.verdict == Verdict.DISPUTADA)
+    respaldada = sum(1 for item in items if item.verdict == Verdict.RESPALDADA)
+    retirada = sum(1 for item in items if item.verdict == Verdict.RETIRADA)
     summary = AuditSummary(
         findings=len(findings),
         unique_cves=len(cves),
-        claims_evaluated=len(targets),
-        review_items=len(items),
-        sin_razon=sum(1 for item in items if item.verdict == Verdict.SIN_RAZON),
-        disputada=sum(1 for item in items if item.verdict == Verdict.DISPUTADA),
+        claims_evaluated=len({plan.claim.claim_id for plan in plans}),
+        review_items=sin_razon + disputada + retirada,
+        sin_razon=sin_razon,
+        disputada=disputada,
+        respaldada=respaldada,
+        retirada=retirada,
     )
     input_info = InputInfo(
         path=source_path,

@@ -165,3 +165,12 @@ class SQLiteCache:
                 "WHERE provider = ? AND cve = ?",
                 (when.isoformat(), str(provider), cve),
             )
+
+    def delete(self, provider: ProviderId, cve: str) -> None:
+        """Elimina la entrada de caché de un documento (p. ej. tras un 404)."""
+
+        with self._conn:
+            self._conn.execute(
+                "DELETE FROM provider_documents WHERE provider = ? AND cve = ?",
+                (str(provider), cve),
+            )

@@ -27,6 +27,7 @@ class EvidenceKind(StrEnum):
     FIELD_ABSENT = "field_absent"
     COMPARISON = "comparison"
     COVERAGE = "coverage"
+    RETIREMENT = "retirement"
 
 
 class Evidence(BaseModel):
@@ -75,6 +76,7 @@ class ReviewFinding(BaseModel):
     declaration: DeclarationSummary
     evidence: list[Evidence] = Field(default_factory=list)
     counter_claims: list[DeclarationSummary] = Field(default_factory=list)
+    supporting_claims: list[DeclarationSummary] = Field(default_factory=list)
 
 
 class AuditSummary(BaseModel):
@@ -84,6 +86,8 @@ class AuditSummary(BaseModel):
     review_items: int
     sin_razon: int
     disputada: int
+    respaldada: int
+    retirada: int
 
 
 class InputInfo(BaseModel):
@@ -103,7 +107,7 @@ class ProviderStatus(BaseModel):
 
 
 class AuditReport(BaseModel):
-    schema_version: str = "vexalibi.report.v0.1"
+    schema_version: str = "vexalibi.report.v0.2"
     tool_version: str
     generated_at: datetime
     input: InputInfo

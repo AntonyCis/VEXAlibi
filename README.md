@@ -13,12 +13,12 @@ official **Red Hat** (CSAF VEX 2.0) and **Ubuntu** (OpenVEX) catalogs against a
 
 It is not a replacement for Trivy or for the vendors: VEXAlibi does not decide
 whether a CVE affects you. Its purpose is to narrow human review to claims
-that (a) do not explain why the product is not affected, or (b) contradict
-what another vendor publishes for the same CVE and source package.
+that (a) do not explain why the product is not affected, (b) contradict what
+another vendor publishes for the same CVE and source package, (c) are
+corroborated by both vendors, or (d) were retired.
 
-> **v0.1**: only emits the `sin_razon` and `disputada` verdicts. The values
-> `respaldada` and `retirada` exist in the `Verdict` enum as reserved for
-> future versions, but are not emitted.
+> **v0.2**: emits the four verdicts `sin_razon`, `disputada`, `respaldada` and
+> `retirada`. The JSON report uses `schema_version: "vexalibi.report.v0.2"`.
 >
 > CLI messages, warnings and verdict names are currently in Spanish. They are
 > quoted literally in this document so you can match them against the output.
@@ -92,16 +92,24 @@ documents again, so a change in rules cannot be hidden by the cache.
   elsewhere. The `VEXALIBI_CACHE_DB` environment variable overrides it.
 - 24 h TTL. After that, documents are revalidated with `If-None-Match` /
   `If-Modified-Since`: a `304` refreshes the timestamp without downloading
-  again; a `200` replaces the document.
+  again; a `200` with different content replaces the document. During that
+  replacement, the previous cached copy is parsed and compared with the new one
+  to detect retired `not_affected` claims.
 - A `404` is **not cached** (the document may be published later). A downloaded
-  document that fails format validation is not cached either.
-- On a network error, an HTTP error (other than 404) or an invalid document,
-  a valid cached copy is used as a fallback and a warning is emitted. Without a
-  cached copy, that provider lookup becomes `error` in `provider_status` with
-  the corresponding warning, without interrupting the audit.
+  document that fails format validation is not cached either. If a valid `200`
+  copy existed in the cache and the provider now returns `404`, the old claims
+  are evaluated as `retirada` in that run and the cache entry is invalidated so
+  the retired document is not served again.
+- On a network error, an HTTP error (other than the 404 case above) or an
+  invalid document, a valid cached copy is used as a fallback and a warning is
+  emitted. Without a cached copy, that provider lookup becomes `error` in
+  `provider_status` with the corresponding warning, without interrupting the
+  audit.
 - `--offline` only considers entries with `http_status == 200` usable. If the
   document is missing, the status is `not_found` with the message
-  `sin documento en caché (modo offline)`.
+  `sin documento en caché (modo offline)`. Offline mode can still detect
+  OpenVEX same-document retirement, but not changes between document versions
+  or a new `404`.
 
 ## What VEXAlibi reviews
 
@@ -117,11 +125,15 @@ documents again, so a change in rules cannot be hidden by the cache.
    (cache or HTTP) and parses it into normalized `VexClaim` records (one per
    product).
 3. Selects only the `not_affected` claims that directly cover a component in
-   the report.
-4. Runs the `sin_razon` and `disputada` rules on each selected claim.
+   the report, including claims from a previous cached copy that are now
+   retired.
+4. Runs `sin_razon`, `disputada`, `respaldada` and `retirada`. `retirada` is
+   exclusive: a retired claim is not evaluated by the other rules. OpenVEX
+   statements superseded within the same document are ignored in cross-vendor
+   comparisons.
 5. Builds one `ReviewFinding` per (claim, verdict) pair and reports coverage
    and comparison warnings.
-6. Emits a readable table or JSON (`schema_version: "vexalibi.report.v0.1"`).
+6. Emits a readable table or JSON (`schema_version: "vexalibi.report.v0.2"`).
 
 Warnings are not verdicts. For example, `Cobertura: ninguna declaración
 not_affected cubre los hallazgos de …` means there is nothing to audit for
@@ -175,6 +187,67 @@ item includes the opposing claims in `counter_claims` and `COMPARISON` and
 If the same claim matches both rules, **two** items appear with the same
 `claim_id` (one per verdict), each with its own evidence.
 
+### Rule `respaldada`
+
+Emitted for a `not_affected` claim that covers a finding when **all** of these
+hold:
+
+- it has a usable reason (the same check as `sin_razon`: a recognized
+  justification or a usable impact explanation);
+- it is not retired;
+- there is at least one comparison with another provider for the shared source
+  package key; and
+- **every** existing comparison for shared source keys has aggregate
+  `no_afectado` (no `vulnerable`, `mixto`, `en_investigacion` or
+  `sin_declaracion`).
+
+Thus `respaldada` is a positive verdict: the claim explains itself and the other
+vendor also classifies the same CVE and source package as not affected. It is
+not emitted merely for “having no problems”: if the other provider has no
+document or no comparable source key, or reports `under_investigation`/`mixed`,
+there is no `respaldada` (and the inconclusive-comparison warning still applies
+when no source key is shared). It is mutually exclusive with `sin_razon` and
+`disputada` for the same claim.
+
+In the JSON output, `respaldada` items include `FIELD_PRESENT` evidence for the
+claim's own justification/impact, `COMPARISON` evidence with value
+`no_afectado`, and the corroborating declarations in `supporting_claims`.
+
+### Rule `retirada`
+
+Emitted when a `not_affected` claim that covered a finding is no longer in force
+in the provider's official catalog. It is detected in three ways:
+
+1. **OpenVEX substitution within the same document**: a later statement for the
+   same CVE and product (ordered by effective timestamp, with the later entry in
+   `statements[]` winning ties) has a status other than `not_affected`
+   (`affected`, `fixed` or `under_investigation`). The current statement
+   replaces the earlier one. This works offline.
+2. **Document revision (diff with cache)**: a valid `200` cached copy existed and
+   the new download has different content. For each `not_affected` claim in the
+   previous copy that covers a report finding, product identity is compared by
+   canonical PURL (or `product_id` when there is no PURL): if the product is
+   still `not_affected`, nothing is emitted; if it appears with another status,
+   `retirada` carries that new status and its `claim_id`; if the product is
+   gone, `retirada` carries `absent`.
+3. **Unpublished document (`404` after a cached `200`)**: each previous
+   `not_affected` claim covering a finding becomes `retirada` with `http_404`
+   evidence. The cache entry is then deleted.
+
+`retirada` is exclusive and takes precedence over the other rules for that
+claim. The item's declaration is the **old** `not_affected` claim (its
+`claim_id`, version and URL). Each item has `RETIREMENT` evidence whose `value`
+is `fixed`, `affected`, `under_investigation`, `absent` or `http_404`; `claim_id`
+points to the replacement statement when it exists and `other_claim_ids` lists
+the retired declaration. If retirement items cover the findings of a CVE, the
+coverage warning for that CVE is not added.
+
+Retirement detection between document versions depends on having a previous
+valid copy in the cache and reaching the network (TTL expiry or `--refresh`). A
+fresh installation or a `404` without any cached copy cannot distinguish a
+never-published document from a retired one. Red Hat's `deletions.csv` and the
+CSAF 2.1 `csaf_withdrawn` profile are not read in v0.2.
+
 ### Direct matching against the finding
 
 - A claim covers a component by comparing PURLs: type, namespace, name,
@@ -197,7 +270,7 @@ If the same claim matches both rules, **two** items appear with the same
 
 Source package names are normalized to lowercase. An explicit
 `SOURCE_ALIASES` table exists in `src/vexalibi/matching.py`, **intentionally
-empty in v0.1**: unverified equivalences are not assumed and no fuzzy matching
+empty in v0.2**: unverified equivalences are not assumed and no fuzzy matching
 is performed. For example, `openssh` ↔ `openssh` is comparable; `httpd` ↔
 `apache2` is not and produces a comparison-inconclusive warning. Adding an
 alias requires a test backing it.
@@ -207,11 +280,13 @@ alias requires a test backing it.
 `service.py` adds warnings when:
 
 - a CVE has findings but no `not_affected` claim covers them
-  (`Cobertura: ninguna declaración not_affected cubre los hallazgos de …`);
+  (`Cobertura: ninguna declaración not_affected cubre los hallazgos de …`). The
+  warning is omitted when `retirada` items already cover the findings of that
+  CVE;
 - a target claim has no source key in common with the other vendor's claims
   for that CVE (`Comparación no concluyente para …`). If the other vendor has
   no document or publishes no claims for that CVE, there is simply no contrast
-  and this warning is not added.
+  and this warning is not added. Retired claims are not compared.
 
 Warnings are deduplicated preserving order.
 
@@ -239,7 +314,11 @@ details of each mapping are in `src/vexalibi/providers/redhat.py` and
   `identifiers.purl`; the CVE comes from `vulnerability.name`. A statement
   without products is skipped with a warning. The source package name is
   inferred from the statement's `arch=source` PURL when unambiguous (same
-  version and normalized release).
+  version and normalized release). Statements are ordered by effective
+  timestamp (statement timestamp or document timestamp), with the later array
+  position winning ties; a later statement overrides an earlier one for the
+  same product. CSAF 2.0 has no withdrawn profile and each product has a single
+  status, so Red Hat retirements are observed as a changed document or a `404`.
 
 VEXAlibi does not rely on Trivy's flattened `Statement` / `Source` fields:
 Trivy keeps only the last VEX state per finding; in OpenVEX `Statement` is the
@@ -267,10 +346,12 @@ src/vexalibi/
 │   ├── redhat.py        # CSAF VEX 2.0 parser
 │   └── ubuntu.py        # OpenVEX parser
 ├── rules/
-│   ├── base.py          # Rule, RuleHit, AuditContext, ComparisonAssessment
+│   ├── base.py          # Rule, RuleHit, AuditContext, ComparisonAssessment, RetirementAssessment
 │   ├── sin_razon.py     # sin_razon rule
 │   ├── disputada.py     # disputada rule
-│   └── registry.py      # Active rules in v0.1
+│   ├── respaldada.py    # respaldada rule
+│   ├── retirada.py      # retirada rule and version-comparison helpers
+│   └── registry.py      # Active rules in v0.2
 └── reports/
     ├── json_report.py   # AuditReport JSON serialization
     └── table.py         # Rich table (ASCII box, cp1252-safe output)
@@ -286,21 +367,38 @@ and is registered in `rules/registry.py`; a new output format consumes
 `AuditReport` contains `schema_version`, `tool_version`, `generated_at`,
 `input` (`path`, `sha256`, `artifact_name`, `artifact_type`), `summary`
 (`findings`, `unique_cves`, `claims_evaluated`, `review_items`, `sin_razon`,
-`disputada`), `items` (`ReviewFinding[]`), `provider_status` (`provider`,
-`cve`, `status`, `document_url`, `message`, `claims`) and `warnings`.
+`disputada`, `respaldada`, `retirada`), `items` (`ReviewFinding[]`),
+`provider_status` (`provider`, `cve`, `status`, `document_url`, `message`,
+`claims`) and `warnings`.
+
+`ReviewFinding` includes `declaration`, `evidence`, `counter_claims` (for
+`disputada`) and `supporting_claims` (for `respaldada`). `EvidenceKind` adds
+`RETIREMENT` in v0.2.
 
 `claims_evaluated` counts the `not_affected` claims that cover a finding and
-were evaluated by the rules; `review_items` counts the emitted items (one claim
-can produce two items).
+were evaluated, including claims from a previous cached copy that produced a
+`retirada` verdict. `review_items` counts items requiring review:
+`sin_razon + disputada + retirada`; `respaldada` is positive and does not add to
+`review_items`. One claim can produce two review items (`sin_razon` and
+`disputada`).
 
-## Known limitations (v0.1)
+## Known limitations (v0.2)
 
 - Only Red Hat and Ubuntu; only Trivy JSON reports.
-- Only `sin_razon` and `disputada` are emitted.
 - No source package aliases across distributions (`SOURCE_ALIASES` is empty).
 - No fuzzy package or version matching.
 - Only `not_affected` claims that directly cover a report component through a
   PURL are audited; without a PURL there is no verdict.
+- `respaldada` requires corroboration from another provider's `not_affected`
+  claim for the same source package key; with a single provider it is never
+  emitted.
+- Cross-version `retirada` detection requires a previous valid `200` copy in the
+  cache and a network revalidation (TTL expiry or `--refresh`). A fresh
+  installation or offline mode can only detect OpenVEX same-document
+  substitution. A `404` without a cached copy is reported as `not_found`, not as
+  `retirada`.
+- Red Hat `deletions.csv` and the CSAF 2.1 `csaf_withdrawn` profile are not
+  interpreted.
 - A Trivy report filtered with VEX and without `--show-suppressed` does not
   include hidden findings, so they cannot be audited.
 - OpenVEX source package inference depends on the statement including the
@@ -314,16 +412,23 @@ python -m pytest
 
 Tests do not use the network: documents are served with `httpx.MockTransport`
 or from a SQLite cache preloaded with synthetic fixtures that mirror official
-structures. `tests/test_acceptance.py` covers the five approved cases:
+structures. `tests/test_acceptance.py` covers the eight approved cases:
 
 1. `not_affected` without justification or explanation → `sin_razon`.
 2. Ubuntu `not_affected` with justification and impact against Red Hat `fixed`
    for the same source package → `disputada`.
 3. CVE with no `not_affected` claim covering the package → no verdict, with a
    coverage warning.
-4. Claim supported by both vendors and with a reason → no items.
+4. Claims with a usable reason corroborated by both vendors → two
+   `respaldada` items, zero review items.
 5. `httpd` (Red Hat) against `apache2` (Ubuntu), with no alias → no items,
    with a comparison-inconclusive warning.
+6. OpenVEX document where a later statement changes `not_affected` to `fixed`
+   for the same product → `retirada`.
+7. Cached document updated from `not_affected` to `fixed` in a new revision →
+   `retirada` with the old declaration and the new status as evidence.
+8. Cached document that now returns HTTP `404` → `retirada` with `http_404`
+   evidence, cache entry invalidated, no coverage warning.
 
 ## Community and contributing
 

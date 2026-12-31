@@ -40,6 +40,8 @@ class DisputadaRule(Rule):
         claim = context.target_claim
         if claim.status != VexStatus.NOT_AFFECTED:
             return None
+        if context.retirement is not None:
+            return None
         if _only_component_not_present(claim):
             # Indicar que el componente no está incluido no es contradictorio
             # con que otro proveedor lo tenga en su producto.

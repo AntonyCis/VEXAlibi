@@ -127,6 +127,26 @@ def claim_covers_finding(claim: VexClaim, finding: ObservedFinding) -> bool:
     return claim_covers_component(claim, finding.component)
 
 
+def claim_product_identity(claim: VexClaim) -> str:
+    """Identidad estable del producto de una declaración.
+
+    Para comparar el mismo producto entre versiones de un documento se usa el
+    PURL canónico cuando existe; si el producto no tiene PURL válido se recurre
+    a su ``product_id``.
+    """
+
+    canonical: list[str] = []
+    for raw_purl in claim.product.package_purls:
+        parsed = parse_purl(raw_purl)
+        if parsed is not None and parsed.canonical not in canonical:
+            canonical.append(parsed.canonical)
+    if canonical:
+        if len(canonical) == 1:
+            return canonical[0]
+        return "|".join(sorted(canonical))
+    return claim.product.product_id
+
+
 # Tabla explícita de alias de paquetes fuente entre distribuciones.
 # En v0.1 está vacía a propósito: no se asumen equivalencias no verificadas.
 # Añadir una entrada aquí exige una prueba que la respalde.

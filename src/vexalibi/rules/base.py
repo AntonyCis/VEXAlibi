@@ -22,10 +22,20 @@ class ComparisonAssessment:
 
 
 @dataclass(frozen=True)
+class RetirementAssessment:
+    """Motivo por el que una declaración not_affected dejó de estar vigente."""
+
+    value: str
+    cause: str
+    replacement_claim: VexClaim | None = None
+
+
+@dataclass(frozen=True)
 class AuditContext:
     target_claim: VexClaim
     covered_findings: tuple[ObservedFinding, ...]
     comparisons: tuple[ComparisonAssessment, ...] = ()
+    retirement: RetirementAssessment | None = None
 
 
 @dataclass
@@ -34,6 +44,7 @@ class RuleHit:
     message: str
     evidence: list[Evidence] = field(default_factory=list)
     counter_claims: list[VexClaim] = field(default_factory=list)
+    supporting_claims: list[VexClaim] = field(default_factory=list)
 
 
 class Rule(ABC):

@@ -7,6 +7,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-31
+
+### Added
+
+- `respaldada` verdict: emitted for a `not_affected` claim with a usable reason
+  that is not retired, has at least one cross-vendor comparison for a shared
+  source-package key, and all of its comparisons have aggregate
+  `no_afectado`. Findings now include `supporting_claims` plus `FIELD_PRESENT`
+  and `COMPARISON` evidence.
+- `retirada` verdict, exclusive for retired claims, detected by:
+  - a later OpenVEX statement in the same document for the same CVE and
+    product with a status other than `not_affected` (ordered by effective
+    timestamp, tie-broken by statement position; works offline);
+  - a document revision compared with a previous valid `200` cache entry, with
+    `fixed` / `affected` / `under_investigation` / `absent` evidence;
+  - an HTTP `404` after a cached `200`, with `http_404` evidence and cache
+    entry invalidation.
+- New `EvidenceKind.RETIREMENT` evidence with value, replacement `claim_id`
+  when present, and the retired declaration in `other_claim_ids`.
+- New `schema_version` `vexalibi.report.v0.2` with `respaldada` and `retirada`
+  summary counters and four-verdict table styles.
+- `SQLiteCache.delete()` and `FetchOutcome.previous_document` for comparing
+  document revisions and handling retired documents.
+- Acceptance cases 6–8 covering OpenVEX same-document retirement, revision
+  diff retirement, `absent` retirement and HTTP 404 retirement.
+
+### Changed
+
+- Cross-vendor comparisons now use only effective declarations; superseded
+  OpenVEX statements are ignored.
+- `review_items` now counts `sin_razon + disputada + retirada`; `respaldada` is
+  excluded. `claims_evaluated` includes retired declarations evaluated from a
+  previous cached copy.
+- Coverage warnings are omitted for CVEs whose findings are covered by
+  `retirada` items, and retired claims are not compared across providers.
+- Test suite expanded to 234 tests.
+
 ## [0.1.0] - 2026-12-31
 
 ### Added
@@ -45,5 +82,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - English README as the primary documentation, with a Spanish translation in
   `README.es.md`.
 
-[Unreleased]: https://github.com/AntonyCis/VEXAlibi/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/AntonyCis/VEXAlibi/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/AntonyCis/VEXAlibi/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/AntonyCis/VEXAlibi/releases/tag/v0.1.0

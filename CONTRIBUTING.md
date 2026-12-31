@@ -65,7 +65,7 @@ src/vexalibi/
 ├── models/         # Pydantic models and enums
 ├── inputs/         # Input adapters (Trivy)
 ├── providers/      # VEX providers (Red Hat CSAF, Ubuntu OpenVEX)
-├── rules/          # Audit rules (sin_razon, disputada) and registry
+├── rules/          # Audit rules (sin_razon, disputada, respaldada, retirada) and registry
 └── reports/        # JSON and terminal-table renderers
 tests/
 ├── fixtures/       # Synthetic Trivy, CSAF and OpenVEX documents
@@ -97,8 +97,9 @@ tests/
 - Do not add fuzzy matching or guess package names. Cross-vendor source keys
   are compared by normalized name only.
 - `SOURCE_ALIASES` in `src/vexalibi/matching.py` is intentionally empty in
-  v0.1. Adding an alias requires a verifiable source and tests that justify
-  it, and must not weaken the conservative behavior of the `disputada` rule.
+  v0.2. Adding an alias requires a verifiable source and tests that justify
+  it, and must not weaken the conservative behavior of the `disputada` rule or
+  the corroboration requirements of `respaldada`.
 - Keep the Ubuntu `distro` normalization (`ubuntu-22.04` / `22.04` / `jammy`)
   covered by tests.
 
@@ -106,14 +107,18 @@ tests/
 
 - Rules are pure and deterministic: they receive an `AuditContext` and return a
   `RuleHit` or `None`. They must not perform network, disk or cache access.
-- Every hit must include actionable `Evidence` with stable field paths, and
-  `counter_claims` when another provider's declarations support the finding.
+- Every hit must include actionable `Evidence` with stable field paths,
+  `counter_claims` when another provider's declarations dispute the finding,
+  and `supporting_claims` when another provider corroborates it.
 - A single claim may produce one finding per verdict; never merge or suppress
-  a rule because another rule already matched the same declaration.
+  a rule because another rule already matched the same declaration. The
+  exception is `retirada`: it is exclusive and supersedes the other rules for
+  a retired claim.
 - Register new rules in `src/vexalibi/rules/registry.py` and document them in
   `README.md`. Add tests for both triggering and non-triggering cases.
-- Verdict values `respaldada` and `retirada` are reserved for future versions.
-  Do not emit them without an explicit design decision.
+- `sin_razon`, `disputada`, `respaldada` and `retirada` are the active
+  verdicts in v0.2. Any change to their semantics requires an explicit design
+  decision, tests and documentation.
 
 ### Cache and network
 

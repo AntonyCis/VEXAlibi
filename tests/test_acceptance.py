@@ -1,14 +1,27 @@
-"""Los cinco casos de aceptación aprobados para VEXAlibi v0.1."""
+"""Los ocho casos de aceptación aprobados para VEXAlibi v0.2."""
 
 from __future__ import annotations
 
+import hashlib
 import json
+from pathlib import Path
 
+import httpx
 from conftest import NOW
 from vexalibi import __version__
+from vexalibi.cache import SQLiteCache
 from vexalibi.models.audit import EvidenceKind, FetchStatus
 from vexalibi.models.vex import Justification, ProviderId, VexStatus, Verdict
+from vexalibi.providers.redhat import RedHatCSAFProvider
+from vexalibi.providers.ubuntu import UbuntuOpenVEXProvider
 from vexalibi.reports.json_report import to_json
+from vexalibi.service import audit_file
+
+FIXTURES = Path(__file__).parent / "fixtures"
+
+
+def _client(handler) -> httpx.Client:
+    return httpx.Client(transport=httpx.MockTransport(handler))
 
 
 def _status_map(report):
@@ -28,6 +41,8 @@ def test_case_1_sin_razon_en_ubuntu(run_case):
     assert report.summary.review_items == 1
     assert report.summary.sin_razon == 1
     assert report.summary.disputada == 0
+    assert report.summary.respaldada == 0
+    assert report.summary.retirada == 0
     assert report.warnings == []
 
     assert len(report.items) == 1
@@ -79,7 +94,7 @@ def test_case_1_sin_razon_en_ubuntu(run_case):
     )
 
     payload = json.loads(to_json(report))
-    assert payload["schema_version"] == "vexalibi.report.v0.1"
+    assert payload["schema_version"] == "vexalibi.report.v0.2"
     assert payload["tool_version"] == __version__
     assert report.generated_at == NOW
     assert payload["summary"] == {
@@ -89,6 +104,8 @@ def test_case_1_sin_razon_en_ubuntu(run_case):
         "review_items": 1,
         "sin_razon": 1,
         "disputada": 0,
+        "respaldada": 0,
+        "retirada": 0,
     }
     assert payload["items"][0]["verdict"] == "sin_razon"
     assert payload["items"][0]["declaration"]["claim_id"] == item.declaration.claim_id
@@ -113,6 +130,8 @@ def test_case_2_disputada_ubuntu_frente_a_redhat(run_case):
     assert report.summary.review_items == 1
     assert report.summary.sin_razon == 0
     assert report.summary.disputada == 1
+    assert report.summary.respaldada == 0
+    assert report.summary.retirada == 0
     assert report.warnings == []
 
     assert len(report.items) == 1
@@ -185,6 +204,8 @@ def test_case_3_sin_declaracion_no_emite_veredicto(run_case):
     assert report.summary.review_items == 0
     assert report.summary.sin_razon == 0
     assert report.summary.disputada == 0
+    assert report.summary.respaldada == 0
+    assert report.summary.retirada == 0
     assert report.items == []
 
     statuses = _status_map(report)
@@ -202,8 +223,8 @@ def test_case_3_sin_declaracion_no_emite_veredicto(run_case):
     assert payload["summary"]["review_items"] == 0
 
 
-def test_case_4_declaracion_respaldada_no_se_emite(run_case):
-    """Caso 4: ambos proveedores tienen razón utilizable; 0 ítems."""
+def test_case_4_declaraciones_respaldadas_por_ambos_proveedores(run_case):
+    """Caso 4: ambos proveedores tienen razón y se corroboran mutuamente."""
 
     report = run_case(
         "case4",
@@ -219,22 +240,44 @@ def test_case_4_declaracion_respaldada_no_se_emite(run_case):
     assert report.summary.review_items == 0
     assert report.summary.sin_razon == 0
     assert report.summary.disputada == 0
-    assert report.items == []
+    assert report.summary.respaldada == 2
+    assert report.summary.retirada == 0
+    assert len(report.items) == 2
     assert report.warnings == []
+    assert all(item.verdict is Verdict.RESPALDADA for item in report.items)
+    assert all(item.rule_id == "respaldada" for item in report.items)
+    assert {item.provider for item in report.items} == {
+        ProviderId.REDHAT,
+        ProviderId.UBUNTU,
+    }
+    for item in report.items:
+        assert item.declaration.status is VexStatus.NOT_AFFECTED
+        assert item.supporting_claims
+        assert all(
+            claim.status is VexStatus.NOT_AFFECTED
+            and claim.provider is not item.provider
+            for claim in item.supporting_claims
+        )
+        assert item.counter_claims == []
+        kinds = {evidence.kind for evidence in item.evidence}
+        assert EvidenceKind.FIELD_PRESENT in kinds
+        assert EvidenceKind.COMPARISON in kinds
+        comparison = next(
+            e for e in item.evidence if e.kind is EvidenceKind.COMPARISON
+        )
+        assert comparison.value == "no_afectado"
+        assert "también clasifica" in (comparison.message or "")
+        assert "respaldada" in item.message
 
     statuses = _status_map(report)
     assert statuses[(ProviderId.REDHAT, "CVE-2099-0004")].status is FetchStatus.OK
     assert statuses[(ProviderId.REDHAT, "CVE-2099-0004")].claims == 1
     assert statuses[(ProviderId.UBUNTU, "CVE-2099-0004")].status is FetchStatus.OK
     assert statuses[(ProviderId.UBUNTU, "CVE-2099-0004")].claims == 2
-    assert all(
-        item.verdict not in (Verdict.RESPALDADA, Verdict.RETIRADA)
-        for item in report.items
-    )
 
 
-def test_case_5_sin_alias_httpd_apache2_no_es_disputada(run_case):
-    """Caso 5: httpd (RHEL) y apache2 (Ubuntu) no son comparables en v0.1."""
+def test_case_5_sin_alias_httpd_apache2_no_es_comparable(run_case):
+    """Caso 5: httpd (RHEL) y apache2 (Ubuntu) no comparten clave fuente."""
 
     report = run_case(
         "case5",
@@ -250,6 +293,8 @@ def test_case_5_sin_alias_httpd_apache2_no_es_disputada(run_case):
     assert report.summary.review_items == 0
     assert report.summary.sin_razon == 0
     assert report.summary.disputada == 0
+    assert report.summary.respaldada == 0
+    assert report.summary.retirada == 0
     assert report.items == []
 
     statuses = _status_map(report)
@@ -270,3 +315,189 @@ def test_case_5_sin_alias_httpd_apache2_no_es_disputada(run_case):
     payload = json.loads(to_json(report))
     assert payload["items"] == []
     assert payload["warnings"] == report.warnings
+
+
+def test_case_6_retirada_por_statement_posterior_openvex(run_case):
+    """Caso 6: un statement posterior del mismo OpenVEX sustituye not_affected por fixed."""
+
+    report = run_case("case6", [(ProviderId.UBUNTU, "CVE-2099-0006")])
+
+    assert report.summary.findings == 1
+    assert report.summary.unique_cves == 1
+    assert report.summary.claims_evaluated == 1
+    assert report.summary.review_items == 1
+    assert report.summary.sin_razon == 0
+    assert report.summary.disputada == 0
+    assert report.summary.respaldada == 0
+    assert report.summary.retirada == 1
+    assert report.warnings == []
+
+    assert len(report.items) == 1
+    item = report.items[0]
+    assert item.verdict is Verdict.RETIRADA
+    assert item.rule_id == "retirada"
+    assert item.provider is ProviderId.UBUNTU
+    assert item.declaration.status is VexStatus.NOT_AFFECTED
+    assert item.declaration.document_version == "1"
+    assert item.declaration.claim_id.startswith("ubuntu:")
+    assert item.supporting_claims == []
+    assert item.counter_claims == []
+
+    retirement = [
+        evidence for evidence in item.evidence if evidence.kind is EvidenceKind.RETIREMENT
+    ]
+    assert len(retirement) == 1
+    event = retirement[0]
+    assert event.value == "fixed"
+    assert event.claim_id is not None
+    assert event.claim_id != item.declaration.claim_id
+    assert event.other_claim_ids == [item.declaration.claim_id]
+    assert event.field_path == "/statements/1"
+    assert "posterior" in (event.message or "")
+    assert "fixed" in (event.message or "")
+    assert "retirada" in item.message
+    assert "fixed" in item.message
+
+    statuses = _status_map(report)
+    assert statuses[(ProviderId.UBUNTU, "CVE-2099-0006")].status is FetchStatus.OK
+    assert statuses[(ProviderId.UBUNTU, "CVE-2099-0006")].claims == 2
+    assert statuses[(ProviderId.REDHAT, "CVE-2099-0006")].status is FetchStatus.NOT_FOUND
+
+
+def test_case_7_retirada_por_revision_del_documento(cached_report):
+    """Caso 7: el documento actualizado cambia not_affected por fixed."""
+
+    report_path, cache_path = cached_report(
+        "case7", [(ProviderId.UBUNTU, "CVE-2099-0007")]
+    )
+    new_raw = (FIXTURES / "ubuntu" / "CVE-2099-0007-v2.json").read_bytes()
+    ubuntu_url = UbuntuOpenVEXProvider().document_url("CVE-2099-0007")
+    redhat_url = RedHatCSAFProvider().document_url("CVE-2099-0007")
+    seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        seen.append(url)
+        if url == ubuntu_url:
+            return httpx.Response(200, content=new_raw, headers={"etag": '"v2"'})
+        assert url == redhat_url
+        return httpx.Response(404)
+
+    with _client(handler) as client:
+        report = audit_file(
+            report_path,
+            cache_path=cache_path,
+            http_client=client,
+            now=NOW,
+        )
+
+    assert seen == [redhat_url, ubuntu_url]
+    assert report.summary.findings == 1
+    assert report.summary.unique_cves == 1
+    assert report.summary.claims_evaluated == 1
+    assert report.summary.review_items == 1
+    assert report.summary.sin_razon == 0
+    assert report.summary.disputada == 0
+    assert report.summary.respaldada == 0
+    assert report.summary.retirada == 1
+    assert report.warnings == []
+
+    assert len(report.items) == 1
+    item = report.items[0]
+    assert item.verdict is Verdict.RETIRADA
+    assert item.rule_id == "retirada"
+    assert item.provider is ProviderId.UBUNTU
+    # La declaración del ítem es la copia antigua, no la nueva.
+    assert item.declaration.document_version == "1"
+    assert item.declaration.status is VexStatus.NOT_AFFECTED
+    assert item.declaration.claim_id.startswith("ubuntu:")
+
+    retirement = [
+        evidence for evidence in item.evidence if evidence.kind is EvidenceKind.RETIREMENT
+    ]
+    assert len(retirement) == 1
+    event = retirement[0]
+    assert event.value == "fixed"
+    assert event.claim_id is not None
+    assert event.claim_id != item.declaration.claim_id
+    assert event.other_claim_ids == [item.declaration.claim_id]
+    assert event.document_url == ubuntu_url
+    assert "documento actual" in (event.message or "")
+    assert "ya no mantiene not_affected" in item.message
+    assert "retirada" in item.message
+
+    statuses = _status_map(report)
+    assert statuses[(ProviderId.UBUNTU, "CVE-2099-0007")].status is FetchStatus.OK
+    assert statuses[(ProviderId.UBUNTU, "CVE-2099-0007")].claims == 1
+    assert statuses[(ProviderId.REDHAT, "CVE-2099-0007")].status is FetchStatus.NOT_FOUND
+
+    with SQLiteCache(cache_path) as cache:
+        stored = cache.get(ProviderId.UBUNTU, "CVE-2099-0007")
+        assert stored is not None
+        assert stored.body == new_raw
+        assert stored.content_sha256 == hashlib.sha256(new_raw).hexdigest()
+        assert stored.etag == '"v2"'
+
+
+def test_case_8_retirada_por_http_404_tras_copia_en_cache(cached_report):
+    """Caso 8: el documento deja de publicarse (404) tras una copia 200."""
+
+    report_path, cache_path = cached_report(
+        "case8", [(ProviderId.UBUNTU, "CVE-2099-0008")]
+    )
+    ubuntu_url = UbuntuOpenVEXProvider().document_url("CVE-2099-0008")
+    seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(str(request.url))
+        return httpx.Response(404)
+
+    with _client(handler) as client:
+        report = audit_file(
+            report_path,
+            cache_path=cache_path,
+            http_client=client,
+            now=NOW,
+        )
+
+    assert len(seen) == 2
+    assert report.summary.findings == 1
+    assert report.summary.unique_cves == 1
+    assert report.summary.claims_evaluated == 1
+    assert report.summary.review_items == 1
+    assert report.summary.sin_razon == 0
+    assert report.summary.disputada == 0
+    assert report.summary.respaldada == 0
+    assert report.summary.retirada == 1
+    assert report.warnings == []
+
+    assert len(report.items) == 1
+    item = report.items[0]
+    assert item.verdict is Verdict.RETIRADA
+    assert item.rule_id == "retirada"
+    assert item.provider is ProviderId.UBUNTU
+    assert item.declaration.status is VexStatus.NOT_AFFECTED
+    assert item.declaration.document_version == "1"
+    assert item.declaration.document_url == ubuntu_url
+
+    retirement = [
+        evidence for evidence in item.evidence if evidence.kind is EvidenceKind.RETIREMENT
+    ]
+    assert len(retirement) == 1
+    event = retirement[0]
+    assert event.value == "http_404"
+    assert event.claim_id is None
+    assert event.other_claim_ids == [item.declaration.claim_id]
+    assert event.document_url == ubuntu_url
+    assert "HTTP 404" in (event.message or "")
+    assert "retirada" in item.message
+
+    statuses = _status_map(report)
+    assert statuses[(ProviderId.UBUNTU, "CVE-2099-0008")].status is FetchStatus.NOT_FOUND
+    assert statuses[(ProviderId.UBUNTU, "CVE-2099-0008")].claims == 0
+    assert statuses[(ProviderId.REDHAT, "CVE-2099-0008")].status is FetchStatus.NOT_FOUND
+    assert not any("Cobertura" in warning for warning in report.warnings)
+
+    # La copia retirada se invalida: no se vuelve a servir en ejecuciones posteriores.
+    with SQLiteCache(cache_path) as cache:
+        assert cache.get(ProviderId.UBUNTU, "CVE-2099-0008") is None

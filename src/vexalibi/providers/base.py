@@ -29,6 +29,10 @@ class FetchOutcome:
     document_url: str | None = None
     message: str | None = None
     warning: str | None = None
+    # Copia previa en caché cuando la descarga cambió el contenido (HTTP 200)
+    # o cuando el documento dejó de publicarse (HTTP 404). No sustituye al
+    # documento vigente: se usa para detectar declaraciones retiradas.
+    previous_document: ProviderDocument | None = None
 
 
 def _utcnow() -> datetime:
@@ -155,12 +159,21 @@ class VexProvider(ABC):
             return self._outcome_from_entry(touched, message="sin cambios (HTTP 304)")
 
         if response.status_code == 404:
+            previous_document: ProviderDocument | None = None
+            if entry is not None and entry.http_status == 200:
+                previous_document = self._previous_document_from_entry(entry)
+                # Un documento retirado no debe seguir sirviéndose desde caché
+                # en ejecuciones posteriores.
+                cache.delete(self.provider_id, cve)
+            elif entry is not None:
+                cache.delete(self.provider_id, cve)
             return FetchOutcome(
                 provider=self.provider_id,
                 cve=cve,
                 status=FetchStatus.NOT_FOUND,
                 document_url=url,
                 message="documento no publicado (HTTP 404)",
+                previous_document=previous_document,
             )
 
         if response.status_code >= 400:
@@ -189,6 +202,14 @@ class VexProvider(ABC):
                 reason=f"documento inválido para {cve} en {url}: {exc}",
             )
 
+        previous_document: ProviderDocument | None = None
+        if (
+            entry is not None
+            and entry.http_status == 200
+            and entry.content_sha256 != digest
+        ):
+            previous_document = self._previous_document_from_entry(entry)
+
         cache.put(
             self.provider_id,
             cve,
@@ -207,7 +228,28 @@ class VexProvider(ABC):
             document=document,
             document_url=url,
             message="descargado",
+            previous_document=previous_document,
         )
+
+    def _previous_document_from_entry(
+        self, entry: CacheRecord
+    ) -> ProviderDocument | None:
+        """Parsea la copia previa de la caché para comparar versiones.
+
+        Si la copia previa no se puede parsear no hay documento con el que
+        comparar; la descarga actual sigue siendo válida.
+        """
+
+        try:
+            return self.parse_document(
+                cve=entry.cve,
+                url=entry.url,
+                raw=entry.body,
+                retrieved_at=entry.fetched_at,
+                content_sha256=entry.content_sha256,
+            )
+        except ProviderParseError:
+            return None
 
     def _outcome_from_entry(
         self,

@@ -29,6 +29,10 @@ def _evidence_lines(item: ReviewFinding) -> str:
                 detail = f"{detail} Valor: {evidence.value!r}."
             if evidence.field_path:
                 detail = f"{detail} [{evidence.field_path}]"
+        elif evidence.kind == EvidenceKind.RETIREMENT:
+            detail = evidence.message or "declaración retirada"
+            if evidence.value is not None:
+                detail = f"{detail} Valor: {evidence.value!r}."
         else:
             detail = evidence.message or ""
         if detail:
@@ -38,6 +42,7 @@ def _evidence_lines(item: ReviewFinding) -> str:
     for candidate in (
         [item.declaration.document_url]
         + [claim.document_url for claim in item.counter_claims]
+        + [claim.document_url for claim in item.supporting_claims]
         + [evidence.document_url for evidence in item.evidence]
     ):
         if candidate and candidate not in document_urls:
@@ -82,8 +87,14 @@ def render_table(report: AuditReport) -> str:
         table.add_column("Veredicto", no_wrap=True, ratio=1)
         table.add_column("Motivo y evidencia", ratio=6)
 
+        verdict_styles = {
+            Verdict.DISPUTADA: "bold red",
+            Verdict.SIN_RAZON: "bold yellow",
+            Verdict.RESPALDADA: "bold green",
+            Verdict.RETIRADA: "bold magenta",
+        }
         for item in report.items:
-            verdict_style = "bold red" if item.verdict == Verdict.DISPUTADA else "bold yellow"
+            verdict_style = verdict_styles.get(item.verdict, "bold yellow")
             table.add_row(
                 item.cve,
                 PROVIDER_LABELS[item.provider],
@@ -100,7 +111,8 @@ def render_table(report: AuditReport) -> str:
         f"Resumen: {summary.findings} hallazgos, {summary.unique_cves} CVE, "
         f"{summary.claims_evaluated} declaraciones evaluadas; "
         f"{summary.review_items} para revisar "
-        f"(sin_razon: {summary.sin_razon}, disputada: {summary.disputada})."
+        f"(sin_razon: {summary.sin_razon}, disputada: {summary.disputada}, "
+        f"retirada: {summary.retirada}); respaldada: {summary.respaldada}."
     )
 
     if report.warnings:

@@ -288,7 +288,7 @@ def test_audit_file_fills_input_info_and_hash(tmp_path):
     assert report.input.sha256 == hashlib.sha256(report_path.read_bytes()).hexdigest()
     assert report.input.artifact_name == "case1-ubuntu-jammy"
     assert report.input.artifact_type == "container_image"
-    assert report.schema_version == "vexalibi.report.v0.1"
+    assert report.schema_version == "vexalibi.report.v0.2"
     assert report.tool_version == __version__
     assert report.generated_at == NOW
     assert report.summary.sin_razon == 1
@@ -325,6 +325,63 @@ def test_provider_http_error_is_reported_but_audit_continues(tmp_path):
     with SQLiteCache(cache_path) as cache:
         assert cache.get(ProviderId.UBUNTU, "CVE-2099-0001") is not None
         assert cache.get(ProviderId.REDHAT, "CVE-2099-0001") is None
+
+
+def test_revision_without_previous_product_retires_with_absent_evidence(tmp_path):
+    cve = "CVE-2099-0007"
+    cache_path = tmp_path / "cache.sqlite3"
+    preload_document(cache_path, ProviderId.UBUNTU, cve)
+    report_path = report_fixture_path("case7")
+
+    new_doc = json.loads(fixture_bytes(ProviderId.UBUNTU, cve))
+    new_doc["version"] = 2
+    new_doc["timestamp"] = "2026-12-21T00:00:00Z"
+    new_doc["statements"] = [
+        {
+            "vulnerability": {
+                "name": cve,
+                "@id": f"https://nvd.nist.gov/vuln/detail/{cve}",
+            },
+            "products": [
+                {
+                    "@id": "pkg:deb/ubuntu/curl@7.81.0-1ubuntu1.15?arch=amd64&distro=jammy"
+                }
+            ],
+            "status": "fixed",
+        }
+    ]
+    new_raw = json.dumps(new_doc).encode("utf-8")
+    ubuntu_url = UbuntuOpenVEXProvider().document_url(cve)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if str(request.url) == ubuntu_url:
+            return httpx.Response(200, content=new_raw)
+        return httpx.Response(404)
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        report = audit_file(
+            report_path,
+            cache_path=cache_path,
+            http_client=client,
+            now=NOW,
+        )
+
+    assert report.summary.claims_evaluated == 1
+    assert report.summary.review_items == 1
+    assert report.summary.retirada == 1
+    assert len(report.items) == 1
+    item = report.items[0]
+    assert item.verdict is Verdict.RETIRADA
+    assert item.declaration.document_version == "1"
+    evidence = [e for e in item.evidence if e.kind is EvidenceKind.RETIREMENT]
+    assert len(evidence) == 1
+    assert evidence[0].value == "absent"
+    assert evidence[0].claim_id is None
+    assert evidence[0].other_claim_ids == [item.declaration.claim_id]
+    assert "ya no aparece" in (evidence[0].message or "")
+    assert "ya no incluye" in item.message
+    assert not any("Cobertura" in warning for warning in report.warnings)
+    assert report.warnings == []
 
 
 def test_document_warnings_are_propagated_to_report(tmp_path):

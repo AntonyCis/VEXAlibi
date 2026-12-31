@@ -37,6 +37,11 @@ def _combined(result) -> str:
 
 
 def _minimal_report(*, items: list[ReviewFinding], warnings: list[str] | None = None) -> AuditReport:
+    review_items = sum(
+        1
+        for item in items
+        if item.verdict in (Verdict.SIN_RAZON, Verdict.DISPUTADA, Verdict.RETIRADA)
+    )
     return AuditReport(
         tool_version=__version__,
         generated_at=NOW,
@@ -45,9 +50,11 @@ def _minimal_report(*, items: list[ReviewFinding], warnings: list[str] | None = 
             findings=1,
             unique_cves=1,
             claims_evaluated=len(items),
-            review_items=len(items),
+            review_items=review_items,
             sin_razon=sum(1 for i in items if i.verdict is Verdict.SIN_RAZON),
             disputada=sum(1 for i in items if i.verdict is Verdict.DISPUTADA),
+            respaldada=sum(1 for i in items if i.verdict is Verdict.RESPALDADA),
+            retirada=sum(1 for i in items if i.verdict is Verdict.RETIRADA),
         ),
         items=items,
         provider_status=[],
@@ -110,7 +117,7 @@ def test_render_table_without_items():
 
     assert text.startswith("No hay declaraciones not_affected que revisar.\n")
     assert "Resumen: 1 hallazgos, 1 CVE, 0 declaraciones evaluadas; 0 para revisar" in text
-    assert "(sin_razon: 0, disputada: 0)." in text
+    assert "(sin_razon: 0, disputada: 0, retirada: 0); respaldada: 0." in text
     assert "Avisos:" not in text
     assert text.count("No hay declaraciones") == 1
 
@@ -136,7 +143,7 @@ def test_render_table_for_case2_prints_once_and_shows_counter_evidence(cached_re
     assert "raw.githubusercontent.com/canonical/ubuntu-security-notices" in text
     assert "security.access.redhat.com/data/csaf/v2/vex/2099/" in text
     assert "Resumen: 2 hallazgos, 1 CVE, 1 declaraciones evaluadas; 1 para revisar" in text
-    assert "(sin_razon: 0, disputada: 1)." in text
+    assert "(sin_razon: 0, disputada: 1, retirada: 0); respaldada: 0." in text
     text.encode("cp1252")
 
 
@@ -167,7 +174,7 @@ def test_to_json_is_utf8_friendly_and_roundtrips(cached_report):
     # ensure_ascii=False: los acentos se conservan legibles en el JSON.
     assert "Comparación no concluyente" in text
     payload = json.loads(text)
-    assert payload["schema_version"] == "vexalibi.report.v0.1"
+    assert payload["schema_version"] == "vexalibi.report.v0.2"
     assert payload["tool_version"] == __version__
     assert payload["generated_at"].startswith("2026-12-30T12:00:00")
     assert payload["summary"]["review_items"] == 0
@@ -253,7 +260,7 @@ def test_cli_audit_table_sin_razon_case(cached_report):
     assert "CVE-2099-0001" in result.stdout
     assert "openssh-server" in result.stdout
     assert "Resumen: 1 hallazgos, 1 CVE, 1 declaraciones evaluadas; 1 para revisar" in result.stdout
-    assert "(sin_razon: 1, disputada: 0)." in result.stdout
+    assert "(sin_razon: 1, disputada: 0, retirada: 0); respaldada: 0." in result.stdout
 
 
 def test_cli_writes_json_output_file(cached_report, tmp_path):
@@ -300,8 +307,9 @@ def test_cli_writes_table_output_file(cached_report, tmp_path):
     assert result.exit_code == 0, _combined(result)
     assert result.stdout == ""
     text = output_path.read_text(encoding="utf-8")
-    assert "No hay declaraciones not_affected que revisar." in text
+    assert "respaldada" in text
     assert "Resumen: 2 hallazgos, 1 CVE, 2 declaraciones evaluadas; 0 para revisar" in text
+    assert "(sin_razon: 0, disputada: 0, retirada: 0); respaldada: 2." in text
     assert "Reporte escrito en" in result.stderr
 
 

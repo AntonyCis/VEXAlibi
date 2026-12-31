@@ -14,12 +14,12 @@ conviene revisar.
 
 No sustituye a Trivy ni a los proveedores: VEXAlibi no decide si un CVE te
 afecta. Su objetivo es acotar la revisión humana de declaraciones que (a) no
-explican por qué el producto no está afectado, o (b) contradicen lo que otro
-proveedor publica para el mismo CVE y paquete fuente.
+explican por qué el producto no está afectado, (b) contradicen lo que otro
+proveedor publica para el mismo CVE y paquete fuente, (c) están corroboradas
+por ambos proveedores o (d) fueron retiradas.
 
-> **v0.1**: solo emite los veredictos `sin_razon` y `disputada`. Los valores
-> `respaldada` y `retirada` existen en el enum `Verdict` como reserva para
-> versiones futuras, pero no se emiten.
+> **v0.2**: emite los cuatro veredictos `sin_razon`, `disputada`, `respaldada`
+> y `retirada`. El reporte JSON usa `schema_version: "vexalibi.report.v0.2"`.
 >
 > Los mensajes de la CLI, los avisos y los nombres de los veredictos están
 > actualmente en español. Se citan literalmente en este documento para que
@@ -93,16 +93,24 @@ los documentos, de modo que un cambio de reglas no queda oculto por la caché.
   en el resto. La variable de entorno `VEXALIBI_CACHE_DB` la sobrescribe.
 - TTL de 24 h. Pasado ese tiempo se revalida con `If-None-Match` /
   `If-Modified-Since`: un `304` refresca la marca de tiempo sin descargar de
-  nuevo; un `200` reemplaza el documento.
+  nuevo; un `200` con contenido distinto reemplaza el documento. Durante ese
+  reemplazo se parsea la copia previa en caché y se compara con la nueva para
+  detectar declaraciones `not_affected` retiradas.
 - Un `404` **no se cachea** (el documento puede publicarse más tarde). Un
   documento descargado que no pasa la validación de formato tampoco se cachea.
-- Ante un error de red, HTTP (distinto de 404) o un documento inválido, si hay
-  una copia válida en caché se usa como respaldo y se emite un aviso. Sin copia
-  en caché, la consulta de ese proveedor queda como `error` en `provider_status`
-  y el aviso correspondiente, sin interrumpir la auditoría.
+  Si existía una copia válida `200` en caché y el proveedor ahora responde
+  `404`, las declaraciones antiguas se evalúan como `retirada` en esa ejecución
+  y la entrada de caché se invalida para no seguir sirviendo el documento
+  retirado.
+- Ante un error de red, HTTP (distinto del caso 404 anterior) o un documento
+  inválido, si hay una copia válida en caché se usa como respaldo y se emite un
+  aviso. Sin copia en caché, la consulta de ese proveedor queda como `error` en
+  `provider_status` y el aviso correspondiente, sin interrumpir la auditoría.
 - `--offline` solo considera utilizables las entradas con `http_status == 200`.
   Si falta el documento, el estado es `not_found` con el mensaje
-  «sin documento en caché (modo offline)».
+  «sin documento en caché (modo offline)». El modo offline aún puede detectar
+  retiradas por sustitución dentro del mismo documento OpenVEX, pero no cambios
+  entre versiones del documento ni un `404` nuevo.
 
 ## Qué revisa VEXAlibi
 
@@ -118,12 +126,15 @@ los documentos, de modo que un cambio de reglas no queda oculto por la caché.
    (caché o HTTP) y lo parsea a declaraciones normalizadas `VexClaim` (una por
    producto).
 3. Selecciona únicamente las declaraciones `not_affected` que cubren
-   directamente un componente del reporte.
-4. Ejecuta las reglas `sin_razon` y `disputada` sobre cada declaración
-   seleccionada.
+   directamente un componente del reporte, incluidas las declaraciones de una
+   copia previa en caché que ahora están retiradas.
+4. Ejecuta `sin_razon`, `disputada`, `respaldada` y `retirada`. `retirada` es
+   excluyente: una declaración retirada no se evalúa con las demás reglas. Los
+   statements OpenVEX sustituidos dentro del mismo documento se ignoran en las
+   comparaciones entre proveedores.
 5. Construye un `ReviewFinding` por cada par (declaración, veredicto) e
    informa avisos de cobertura y comparación.
-6. Emite una tabla legible o un JSON (`schema_version: "vexalibi.report.v0.1"`).
+6. Emite una tabla legible o un JSON (`schema_version: "vexalibi.report.v0.2"`).
 
 Los avisos no son veredictos. Por ejemplo, «Cobertura: ninguna declaración
 `not_affected` cubre los hallazgos de …» indica que no hay nada que auditar
@@ -177,6 +188,68 @@ distribuciones. El ítem incluye las declaraciones contrarias en
 Si una misma declaración cumple ambas reglas, aparecen **dos** ítems con el
 mismo `claim_id` (uno por veredicto), cada uno con su propia evidencia.
 
+### Regla `respaldada`
+
+Se emite para una declaración `not_affected` que cubre un hallazgo cuando se
+cumplen **todas** estas condiciones:
+
+- tiene una razón utilizable (la misma comprobación que `sin_razon`: una
+  justificación reconocida o una explicación de impacto utilizable);
+- no está retirada;
+- existe al menos una comparación con otro proveedor para la clave de paquete
+  fuente compartida; y
+- **todas** las comparaciones existentes para claves fuente compartidas tienen
+  agregado `no_afectado` (ninguna `vulnerable`, `mixto`, `en_investigacion` ni
+  `sin_declaracion`).
+
+Por tanto, `respaldada` es un veredicto positivo: la declaración se explica por
+sí misma y el otro proveedor también clasifica el mismo CVE y paquete fuente
+como no afectado. No se emite solo por «no tener problemas»: si el otro
+proveedor no tiene documento, no comparte clave fuente o está en
+`under_investigation`/`mixto`, no hay `respaldada` (y sigue aplicando el aviso
+de comparación no concluyente cuando no hay clave común). Es excluyente con
+`sin_razon` y `disputada` para la misma declaración.
+
+En el JSON de salida, los ítems `respaldada` incluyen evidencia `FIELD_PRESENT`
+de la justificación/impacto propio, evidencia `COMPARISON` con valor
+`no_afectado` y las declaraciones que corroboran en `supporting_claims`.
+
+### Regla `retirada`
+
+Se emite cuando una declaración `not_affected` que cubría un hallazgo ya no está
+vigente en el catálogo oficial del proveedor. Se detecta de tres formas:
+
+1. **Sustitución dentro del mismo documento OpenVEX**: un statement posterior
+   para el mismo CVE y producto (ordenado por timestamp efectivo, con el
+   posterior en `statements[]` ganando empates) tiene un estado distinto de
+   `not_affected` (`affected`, `fixed` o `under_investigation`). El statement
+   actual sustituye al anterior. Funciona también en modo offline.
+2. **Revisión del documento (diff con caché)**: existía una copia válida `200`
+   en caché y la nueva descarga tiene contenido distinto. Para cada declaración
+   `not_affected` de la copia anterior que cubre un hallazgo del reporte, la
+   identidad del producto se compara por PURL canónico (o `product_id` si no
+   hay PURL): si el producto sigue en `not_affected` no se emite nada; si
+   aparece con otro estado, `retirada` lleva ese nuevo estado y su `claim_id`;
+   si el producto ya no aparece, `retirada` lleva `absent`.
+3. **Documento no publicado (`404` tras una copia `200` en caché)**: cada
+   declaración `not_affected` anterior que cubre un hallazgo pasa a `retirada`
+   con evidencia `http_404`. Después se elimina la entrada de caché.
+
+`retirada` es excluyente y tiene prioridad sobre las demás reglas para esa
+declaración. La declaración del ítem es la **antigua** `not_affected` (su
+`claim_id`, versión y URL). Cada ítem incluye también evidencia `RETIREMENT`
+cuyo `value` es `fixed`, `affected`, `under_investigation`, `absent` o
+`http_404`; `claim_id` apunta al statement sustituto cuando existe y
+`other_claim_ids` lista la declaración retirada. Si hay ítems `retirada` que
+cubren los hallazgos de un CVE, no se añade el aviso de cobertura de ese CVE.
+
+La detección de retiradas entre versiones del documento depende de tener una
+copia válida previa en caché y de salir a la red (vencimiento del TTL o
+`--refresh`). Una instalación nueva o un `404` sin copia previa en caché no
+pueden distinguir un documento nunca publicado de uno retirado. El archivo
+`deletions.csv` de Red Hat y el perfil `csaf_withdrawn` de CSAF 2.1 no se leen
+en v0.2.
+
 ### Emparejamiento directo con el hallazgo
 
 - La declaración cubre el componente comparando PURLs: tipo, namespace,
@@ -197,7 +270,7 @@ mismo `claim_id` (uno por veredicto), cada uno con su propia evidencia.
 ### Emparejamiento entre proveedores
 
 Los nombres de paquete fuente se normalizan a minúsculas. Existe una tabla
-explícita `SOURCE_ALIASES` en `src/vexalibi/matching.py`, **vacía en v0.1 a
+explícita `SOURCE_ALIASES` en `src/vexalibi/matching.py`, **vacía en v0.2 a
 propósito**: no se asumen equivalencias no verificadas ni se hace coincidencia
 difusa. Por ejemplo, `openssh` ↔ `openssh` es comparable; `httpd` ↔ `apache2`
 no lo es y produce un aviso de comparación no concluyente. Añadir un alias
@@ -208,11 +281,13 @@ exige una prueba que lo respalde.
 `service.py` añade avisos cuando:
 
 - un CVE tiene hallazgos pero ninguna declaración `not_affected` los cubre
-  (`Cobertura: ninguna declaración not_affected cubre los hallazgos de …`);
+  (`Cobertura: ninguna declaración not_affected cubre los hallazgos de …`). El
+  aviso se omite si ya hay ítems `retirada` que cubren los hallazgos de ese CVE;
 - una declaración objetivo no tiene clave fuente común con las declaraciones
   del otro proveedor para ese CVE (`Comparación no concluyente para …`). Si el
   otro proveedor no tiene documento o no publica declaraciones para ese CVE,
-  simplemente no hay contraste y no se añade este aviso.
+  simplemente no hay contraste y no se añade este aviso. Las declaraciones
+  retiradas no se comparan.
 
 Los avisos se deduplican preservando el orden.
 
@@ -240,7 +315,12 @@ detalles de cada mapeo están en `src/vexalibi/providers/redhat.py` y
   `identifiers.purl`; el CVE de `vulnerability.name`. Un statement sin
   productos se omite con aviso. El nombre de paquete fuente se infiere del PURL
   `arch=source` del mismo statement cuando es inequívoco (misma versión y
-  release normalizada).
+  release normalizada). Los statements se ordenan por timestamp efectivo
+  (timestamp del statement o del documento), con la posición posterior en
+  `statements[]` ganando empates; un statement posterior reemplaza a uno
+  anterior para el mismo producto. CSAF 2.0 no tiene perfil de retiro y cada
+  producto tiene un único estado, así que los retiros de Red Hat se observan
+  como un documento modificado o un `404`.
 
 No se confía en el campo aplanado `Statement` / `Source` de Trivy: Trivy
 guarda solo el último estado VEX por hallazgo, en OpenVEX `Statement` es el
@@ -268,10 +348,12 @@ src/vexalibi/
 │   ├── redhat.py        # Parser CSAF VEX 2.0
 │   └── ubuntu.py        # Parser OpenVEX
 ├── rules/
-│   ├── base.py          # Rule, RuleHit, AuditContext, ComparisonAssessment
+│   ├── base.py          # Rule, RuleHit, AuditContext, ComparisonAssessment, RetirementAssessment
 │   ├── sin_razon.py     # Regla sin_razon
 │   ├── disputada.py     # Regla disputada
-│   └── registry.py      # Reglas activas en v0.1
+│   ├── respaldada.py    # Regla respaldada
+│   ├── retirada.py      # Regla retirada y ayudas de comparación de versiones
+│   └── registry.py      # Reglas activas en v0.2
 └── reports/
     ├── json_report.py   # Serialización JSON del AuditReport
     └── table.py         # Tabla Rich (marco ASCII, salida cp1252-segura)
@@ -287,21 +369,38 @@ registra en `rules/registry.py`; un formato de salida nuevo consume
 `AuditReport` contiene `schema_version`, `tool_version`, `generated_at`,
 `input` (`path`, `sha256`, `artifact_name`, `artifact_type`), `summary`
 (`findings`, `unique_cves`, `claims_evaluated`, `review_items`, `sin_razon`,
-`disputada`), `items` (`ReviewFinding[]`), `provider_status` (`provider`,
-`cve`, `status`, `document_url`, `message`, `claims`) y `warnings`.
+`disputada`, `respaldada`, `retirada`), `items` (`ReviewFinding[]`),
+`provider_status` (`provider`, `cve`, `status`, `document_url`, `message`,
+`claims`) y `warnings`.
+
+`ReviewFinding` incluye `declaration`, `evidence`, `counter_claims` (para
+`disputada`) y `supporting_claims` (para `respaldada`). `EvidenceKind` añade
+`RETIREMENT` en v0.2.
 
 `claims_evaluated` cuenta las declaraciones `not_affected` que cubren algún
-hallazgo y fueron evaluadas por las reglas; `review_items` cuenta los ítems
-emitidos (una declaración puede generar dos ítems).
+hallazgo y fueron evaluadas, incluidas las declaraciones de una copia previa en
+caché que produjeron un veredicto `retirada`. `review_items` cuenta los ítems
+que requieren revisión: `sin_razon + disputada + retirada`; `respaldada` es
+positivo y no suma a `review_items`. Una declaración puede generar dos ítems de
+revisión (`sin_razon` y `disputada`).
 
-## Limitaciones conocidas (v0.1)
+## Limitaciones conocidas (v0.2)
 
 - Solo Red Hat y Ubuntu; solo reportes JSON de Trivy.
-- Solo se emiten `sin_razon` y `disputada`.
 - Sin alias de paquetes fuente entre distribuciones (`SOURCE_ALIASES` vacía).
 - Sin coincidencia difusa de paquetes ni de versiones.
 - Solo se auditan declaraciones `not_affected` que cubren directamente un
   componente del reporte mediante PURL; sin PURL no hay veredicto.
+- `respaldada` exige el respaldo de una declaración `not_affected` de otro
+  proveedor para la misma clave de paquete fuente; con un solo proveedor nunca
+  se emite.
+- La detección de `retirada` entre versiones del documento exige una copia
+  válida `200` previa en caché y una revalidación de red (vencimiento del TTL o
+  `--refresh`). Una instalación nueva o el modo offline solo pueden detectar la
+  sustitución dentro del mismo documento OpenVEX. Un `404` sin copia previa en
+  caché se reporta como `not_found`, no como `retirada`.
+- `deletions.csv` de Red Hat y el perfil `csaf_withdrawn` de CSAF 2.1 no se
+  interpretan.
 - Un reporte de Trivy filtrado con VEX y sin `--show-suppressed` no incluye los
   hallazgos ocultos, por lo que no pueden auditarse.
 - La inferencia de paquete fuente en OpenVEX depende de que el statement
@@ -315,16 +414,24 @@ python -m pytest
 
 Las pruebas no usan red: los documentos se sirven con `httpx.MockTransport` o
 desde una caché SQLite precargada con fixtures sintéticas de estructura
-oficial. `tests/test_acceptance.py` cubre los cinco casos aprobados:
+oficial. `tests/test_acceptance.py` cubre los ocho casos aprobados:
 
 1. `not_affected` sin justificación ni explicación → `sin_razon`.
 2. `not_affected` de Ubuntu con justificación e impacto frente a `fixed` de
    Red Hat para el mismo paquete fuente → `disputada`.
 3. CVE sin declaración `not_affected` que cubra el paquete → sin veredicto,
    con aviso de cobertura.
-4. Declaración respaldada por ambos proveedores y con razón → sin ítems.
+4. Declaraciones con razón utilizable corroboradas por ambos proveedores → dos
+   ítems `respaldada`, cero ítems de revisión.
 5. `httpd` (Red Hat) frente a `apache2` (Ubuntu), sin alias → sin ítems, con
    aviso de comparación no concluyente.
+6. Documento OpenVEX donde un statement posterior cambia `not_affected` por
+   `fixed` para el mismo producto → `retirada`.
+7. Documento en caché actualizado de `not_affected` a `fixed` en una nueva
+   revisión → `retirada` con la declaración antigua y el estado nuevo como
+   evidencia.
+8. Documento en caché que ahora responde HTTP `404` → `retirada` con evidencia
+   `http_404`, entrada de caché invalidada y sin aviso de cobertura.
 
 ## Comunidad y contribución
 

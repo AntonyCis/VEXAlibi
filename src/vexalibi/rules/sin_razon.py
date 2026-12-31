@@ -41,22 +41,30 @@ def is_usable_impact(text: str) -> bool:
     return cleaned not in _SEVERITY_WORDS
 
 
-def _justification_path(claim: VexClaim) -> str:
+def justification_path(claim: VexClaim) -> str:
     if claim.format == VexFormat.OPENVEX:
         return f"{claim.source_ref.raw_pointer}/justification"
     return f"{claim.source_ref.raw_pointer}/flags"
 
 
-def _impact_path(claim: VexClaim) -> str:
+def impact_path(claim: VexClaim) -> str:
     if claim.format == VexFormat.OPENVEX:
         return f"{claim.source_ref.raw_pointer}/impact_statement"
     return f"{claim.source_ref.raw_pointer}/threats[category=impact]"
 
 
-def _valid_justifications(claim: VexClaim) -> list[Justification]:
+def valid_justifications(claim: VexClaim) -> list[Justification]:
     # El parser solo produce etiquetas reconocidas; se comprueba igualmente
     # para que la regla sea segura ante futuras fuentes.
     return [j for j in claim.justifications if isinstance(j, Justification)]
+
+
+def usable_impacts(claim: VexClaim) -> list[str]:
+    return [text for text in claim.impact_statements if is_usable_impact(text)]
+
+
+def has_usable_reason(claim: VexClaim) -> bool:
+    return bool(valid_justifications(claim) or usable_impacts(claim))
 
 
 class SinRazonRule(Rule):
@@ -67,10 +75,12 @@ class SinRazonRule(Rule):
         claim = context.target_claim
         if claim.status != VexStatus.NOT_AFFECTED:
             return None
+        if context.retirement is not None:
+            return None
 
-        justifications = _valid_justifications(claim)
-        usable_impacts = [text for text in claim.impact_statements if is_usable_impact(text)]
-        if justifications or usable_impacts:
+        justifications = valid_justifications(claim)
+        usable_impact_texts = usable_impacts(claim)
+        if justifications or usable_impact_texts:
             return None
 
         label = PROVIDER_LABELS[claim.provider]
@@ -80,7 +90,7 @@ class SinRazonRule(Rule):
                 provider=claim.provider,
                 claim_id=claim.claim_id,
                 document_url=claim.source_ref.document_url,
-                field_path=_justification_path(claim),
+                field_path=justification_path(claim),
                 value=None,
                 message=(
                     "No hay una justificación VEX aplicable al producto "
@@ -92,7 +102,7 @@ class SinRazonRule(Rule):
                 provider=claim.provider,
                 claim_id=claim.claim_id,
                 document_url=claim.source_ref.document_url,
-                field_path=_impact_path(claim),
+                field_path=impact_path(claim),
                 value=None,
                 message=(
                     "No hay una explicación de impacto utilizable para el producto "
@@ -109,7 +119,7 @@ class SinRazonRule(Rule):
                         provider=claim.provider,
                         claim_id=claim.claim_id,
                         document_url=claim.source_ref.document_url,
-                        field_path=_impact_path(claim),
+                        field_path=impact_path(claim),
                         value=text,
                         message=(
                             "El texto de impacto es solo una palabra de severidad "

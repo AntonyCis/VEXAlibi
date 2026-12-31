@@ -383,6 +383,12 @@ def test_stale_cache_revalidates_and_replaces_document_on_200(tmp_path):
         assert refreshed.document.claims[0].impact_statements == [
             "Updated explanation."
         ]
+        # La copia previa queda disponible para detectar declaraciones retiradas.
+        assert refreshed.previous_document is not None
+        assert refreshed.previous_document.claims[0].impact_statements == []
+        assert refreshed.previous_document.content_sha256 == hashlib.sha256(
+            old_raw
+        ).hexdigest()
         assert len(requests) == 2
         record = cache.get(ProviderId.UBUNTU, UBUNTU_CVE)
         assert record is not None
@@ -541,6 +547,74 @@ def test_http_error_without_cache_returns_error(tmp_path):
     assert outcome.document is None
     assert outcome.message == f"HTTP 503 al consultar {url}"
     assert outcome.warning is None
+
+
+def test_unchanged_200_download_has_no_previous_document(tmp_path):
+    provider = UbuntuOpenVEXProvider()
+    raw = _ubuntu_raw()
+    later = NOW + timedelta(days=2)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=raw, headers={"etag": '"same"'})
+
+    with SQLiteCache(tmp_path / "cache.sqlite3") as cache:
+        _put_ubuntu(cache, body=raw, fetched_at=NOW)
+        with _client(handler) as client:
+            outcome = provider.fetch(UBUNTU_CVE, cache=cache, client=client, now=later)
+
+    assert outcome.status is FetchStatus.OK
+    assert outcome.document is not None
+    assert outcome.previous_document is None
+
+
+def test_http_404_after_cached_200_returns_previous_and_invalidates_cache(tmp_path):
+    provider = UbuntuOpenVEXProvider()
+    later = NOW + timedelta(days=2)
+    calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        return httpx.Response(404, text="not found")
+
+    with SQLiteCache(tmp_path / "cache.sqlite3") as cache, _client(handler) as client:
+        _put_ubuntu(cache, fetched_at=NOW)
+        first = provider.fetch(UBUNTU_CVE, cache=cache, client=client, now=later)
+        assert cache.get(ProviderId.UBUNTU, UBUNTU_CVE) is None
+
+        second = provider.fetch(UBUNTU_CVE, cache=cache, client=client, now=later)
+
+    assert calls == 2
+    assert first.status is FetchStatus.NOT_FOUND
+    assert first.document is None
+    assert first.message == "documento no publicado (HTTP 404)"
+    assert first.warning is None
+    assert first.previous_document is not None
+    assert len(first.previous_document.claims) == 2
+
+    assert second.status is FetchStatus.NOT_FOUND
+    assert second.document is None
+    assert second.previous_document is None
+
+
+def test_cache_delete_removes_only_requested_entry(tmp_path):
+    with SQLiteCache(tmp_path / "cache.sqlite3") as cache:
+        _put_ubuntu(cache)
+        cache.put(
+            ProviderId.REDHAT,
+            UBUNTU_CVE,
+            url="https://example.test/redhat.json",
+            http_status=200,
+            body=b"{}",
+            fetched_at=FETCHED_AT,
+        )
+
+        cache.delete(ProviderId.UBUNTU, UBUNTU_CVE)
+
+        assert cache.get(ProviderId.UBUNTU, UBUNTU_CVE) is None
+        assert cache.get(ProviderId.REDHAT, UBUNTU_CVE) is not None
+        # Borrar una clave inexistente no falla.
+        cache.delete(ProviderId.UBUNTU, "CVE-2099-9999")
 
 
 def test_http_404_returns_not_found_and_is_not_cached(tmp_path):
