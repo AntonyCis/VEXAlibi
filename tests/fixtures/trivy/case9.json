@@ -1,0 +1,32 @@
+{
+  "SchemaVersion": 2,
+  "CreatedAt": "2026-12-30T10:00:00Z",
+  "ArtifactName": "case9-redhat-9.2",
+  "ArtifactType": "container_image",
+  "Metadata": {
+    "OS": {
+      "Family": "redhat",
+      "Name": "9.2"
+    }
+  },
+  "Results": [
+    {
+      "Target": "case9 (redhat 9.2)",
+      "Class": "os-pkgs",
+      "Type": "redhat",
+      "Vulnerabilities": [
+        {
+          "VulnerabilityID": "CVE-2099-0009",
+          "PkgID": "openssh-8.7p1-38.el9.x86_64",
+          "PkgName": "openssh",
+          "InstalledVersion": "8.7p1-38.el9",
+          "Status": "installed",
+          "Severity": "LOW",
+          "PkgIdentifier": {
+            "PURL": "pkg:rpm/redhat/openssh@8.7p1-38.el9?arch=x86_64"
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -1,12 +1,16 @@
-"""Proveedor Red Hat CSAF VEX 2.0."""
+"""Proveedor Red Hat CSAF VEX 2.0/2.1 (``csaf_vex`` y ``csaf_withdrawn``)."""
 
 from __future__ import annotations
 
+import csv
+import io
 import json
 import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
+
+import httpx
 
 from vexalibi.models.vex import (
     ClaimProduct,
@@ -25,6 +29,8 @@ from vexalibi.providers.base import (
 )
 
 _CSAF_CVE_PATTERN = re.compile(r"^CVE-(\d{4})-\d{4,}$", re.IGNORECASE)
+_DELETIONS_URL = "https://security.access.redhat.com/data/csaf/v2/vex/deletions.csv"
+_DELETIONS_TTL_SECONDS = 24 * 60 * 60
 
 _STATUS_KEYS: tuple[tuple[str, VexStatus], ...] = (
     ("known_not_affected", VexStatus.NOT_AFFECTED),
@@ -44,6 +50,102 @@ def _parse_datetime(value: Any) -> datetime | None:
     if parsed.tzinfo is None:
         parsed = parsed.replace(tzinfo=timezone.utc)
     return parsed
+
+
+def _find_deletion_timestamp(raw: bytes, relative_path: str) -> str | None:
+    """Busca una ruta de VEX en ``deletions.csv`` y devuelve su marca de tiempo.
+
+    El CSV oficial tiene dos columnas: ruta relativa (``YYYY/cve-...json``) y
+    fecha RFC 3339. Está ordenado de más reciente a más antiguo, por lo que la
+    primera coincidencia es la última eliminación registrada.
+    """
+
+    try:
+        text = raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return None
+    reader = csv.reader(io.StringIO(text))
+    try:
+        for row in reader:
+            if len(row) < 2:
+                continue
+            if row[0].strip() != relative_path:
+                continue
+            timestamp = row[1].strip()
+            if _parse_datetime(timestamp) is not None:
+                return timestamp
+    except csv.Error:
+        return None
+    return None
+
+
+def _withdrawal_reason(data: dict[str, Any], document: dict[str, Any]) -> str:
+    """Valida el perfil CSAF 2.1 Withdrawn y devuelve el motivo.
+
+    Requisitos oficiales (CSAF 2.1, sección 4.7): sin ``product_tree`` ni
+    ``vulnerabilities``; ``tracking.id`` presente; al menos dos entradas en
+    ``tracking.revision_history``; una nota ``description`` con el texto del
+    motivo y título ``Reasoning for Withdrawal`` para inglés o idioma no
+    especificado (traducción con título no vacío para otros idiomas).
+    """
+
+    if "product_tree" in data:
+        raise ProviderParseError(
+            "csaf_withdrawn no debe incluir 'product_tree'"
+        )
+    if "vulnerabilities" in data:
+        raise ProviderParseError(
+            "csaf_withdrawn no debe incluir 'vulnerabilities'"
+        )
+    tracking = document.get("tracking")
+    if not isinstance(tracking, dict):
+        raise ProviderParseError("csaf_withdrawn sin objeto 'tracking'")
+    tracking_id = tracking.get("id")
+    if not isinstance(tracking_id, str) or not tracking_id.strip():
+        raise ProviderParseError("csaf_withdrawn sin 'tracking.id'")
+    revision_history = tracking.get("revision_history")
+    if not isinstance(revision_history, list) or len(revision_history) < 2:
+        raise ProviderParseError(
+            "csaf_withdrawn requiere al menos 2 entradas en "
+            "'tracking.revision_history'"
+        )
+
+    notes = document.get("notes")
+    if not isinstance(notes, list):
+        raise ProviderParseError("csaf_withdrawn sin 'document.notes'")
+    description_notes = [
+        note
+        for note in notes
+        if isinstance(note, dict) and note.get("category") == "description"
+    ]
+    if len(description_notes) != 1:
+        raise ProviderParseError(
+            "csaf_withdrawn requiere exactamente una nota 'description'"
+        )
+    note = description_notes[0]
+    text = note.get("text")
+    if not isinstance(text, str) or not text.strip():
+        raise ProviderParseError(
+            "csaf_withdrawn: la nota 'description' debe incluir 'text'"
+        )
+    title = note.get("title")
+    lang = document.get("lang")
+    english_or_unspecified = (
+        not isinstance(lang, str)
+        or not lang.strip()
+        or lang.strip().lower().startswith("en")
+    )
+    if english_or_unspecified:
+        if title != "Reasoning for Withdrawal":
+            raise ProviderParseError(
+                "csaf_withdrawn: la nota 'description' debe tener título "
+                "'Reasoning for Withdrawal'"
+            )
+    elif not isinstance(title, str) or not title.strip():
+        raise ProviderParseError(
+            "csaf_withdrawn: la nota 'description' debe incluir 'title'"
+        )
+    return text.strip()
 
 
 @dataclass(frozen=True)
@@ -216,16 +318,72 @@ class RedHatCSAFProvider(VexProvider):
     vex_format = VexFormat.CSAF_VEX
     display_name = "Red Hat"
 
-    def document_url(self, cve: str) -> str:
+    def __init__(self) -> None:
+        self._deletions_cache: tuple[datetime, bytes] | None = None
+
+    def deletions_url(self) -> str:
+        """URL oficial del listado de documentos VEX eliminados."""
+
+        return _DELETIONS_URL
+
+    @staticmethod
+    def _relative_document_path(cve: str) -> str:
         normalized = cve.strip().upper()
         match = _CSAF_CVE_PATTERN.match(normalized)
         if not match:
             raise ValueError(f"CVE inválido para Red Hat: {cve!r}")
         year = match.group(1)
-        return (
-            f"https://security.access.redhat.com/data/csaf/v2/vex/"
-            f"{year}/cve-{year}-{normalized.split('-', 2)[2]}.json"
+        return f"{year}/cve-{year}-{normalized.split('-', 2)[2]}.json"
+
+    def document_url(self, cve: str) -> str:
+        relative_path = self._relative_document_path(cve)
+        return f"https://security.access.redhat.com/data/csaf/v2/vex/{relative_path}"
+
+    def _deletions_feed(
+        self,
+        *,
+        client: httpx.Client,
+        now: datetime,
+    ) -> bytes | None:
+        current = (
+            now.replace(tzinfo=timezone.utc)
+            if now.tzinfo is None
+            else now.astimezone(timezone.utc)
         )
+        if self._deletions_cache is not None:
+            fetched_at, body = self._deletions_cache
+            if (current - fetched_at).total_seconds() < _DELETIONS_TTL_SECONDS:
+                return body
+        try:
+            response = client.get(self.deletions_url())
+        except httpx.HTTPError:
+            return None
+        if response.status_code != 200:
+            return None
+        self._deletions_cache = (current, response.content)
+        return response.content
+
+    def _not_found_evidence(
+        self,
+        cve: str,
+        *,
+        client: httpx.Client,
+        now: datetime,
+    ) -> tuple[str | None, str | None]:
+        # Solo se consulta el feed cuando había una copia previa válida y el
+        # documento respondió 404. Se reutiliza en memoria durante la misma
+        # ejecución (TTL 24 h) para no descargar ~15 MB por cada CVE. Si el feed
+        # falla o la ruta no figura, se conserva la evidencia genérica
+        # ``http_404``.
+        body = self._deletions_feed(client=client, now=now)
+        if body is None:
+            return None, None
+        timestamp = _find_deletion_timestamp(
+            body, self._relative_document_path(cve)
+        )
+        if timestamp is None:
+            return None, None
+        return "deleted", timestamp
 
     def parse_document(
         self,
@@ -246,9 +404,11 @@ class RedHatCSAFProvider(VexProvider):
         document = data.get("document")
         if not isinstance(document, dict):
             raise ProviderParseError("CSAF sin objeto 'document'")
-        if document.get("category") != "csaf_vex":
+        category = document.get("category")
+        if category not in ("csaf_vex", "csaf_withdrawn"):
             raise ProviderParseError(
-                f"document.category debe ser 'csaf_vex' (es {document.get('category')!r})"
+                "document.category debe ser 'csaf_vex' o 'csaf_withdrawn' "
+                f"(es {category!r})"
             )
 
         tracking = document.get("tracking") if isinstance(document.get("tracking"), dict) else {}
@@ -257,6 +417,28 @@ class RedHatCSAFProvider(VexProvider):
         document_version = str(version_raw) if version_raw is not None else None
         issued_at = _parse_datetime(tracking.get("initial_release_date"))
         updated_at = _parse_datetime(tracking.get("current_release_date"))
+
+        if category == "csaf_withdrawn":
+            # Perfil CSAF 2.1 Withdrawn: documento válido sin product_tree ni
+            # vulnerabilities. No produce declaraciones; el servicio lo usa
+            # como evidencia de retirada de las declaraciones anteriores.
+            withdrawal_reason = _withdrawal_reason(data, document)
+            return ProviderDocument(
+                provider=self.provider_id,
+                format=self.vex_format,
+                cve=normalized_cve,
+                document_id=document_id,
+                document_version=document_version,
+                document_url=url,
+                issued_at=issued_at,
+                updated_at=updated_at,
+                retrieved_at=retrieved_at,
+                content_sha256=content_sha256,
+                claims=[],
+                warnings=[],
+                withdrawn=True,
+                withdrawal_reason=withdrawal_reason,
+            )
 
         product_index = _ProductIndex(data.get("product_tree"))
         claims: list[VexClaim] = []

@@ -526,3 +526,125 @@ def test_cycle_in_relationships_does_not_recurse_forever():
     assert len(doc.claims) == 1
     assert OPENSSH_PURL in doc.claims[0].product.package_purls
     assert doc.claims[0].product.relationship_category == "default_component_of"
+
+
+def withdrawn_doc(*, lang: str = "en") -> dict:
+    title = "Reasoning for Withdrawal" if lang.startswith("en") else "Begründung für die Zurückziehung"
+    return {
+        "document": {
+            "category": "csaf_withdrawn",
+            "csaf_version": "2.1",
+            "lang": lang,
+            "tracking": {
+                "id": CVE,
+                "version": "2",
+                "initial_release_date": "2026-01-02T03:04:05+00:00",
+                "current_release_date": "2026-02-03T04:05:06+00:00",
+                "revision_history": [
+                    {
+                        "date": "2026-01-02T03:04:05+00:00",
+                        "number": "1",
+                        "summary": "Initial version.",
+                    },
+                    {
+                        "date": "2026-02-03T04:05:06+00:00",
+                        "number": "2",
+                        "summary": "Document withdrawn.",
+                    },
+                ],
+            },
+            "notes": [
+                {
+                    "category": "description",
+                    "title": title,
+                    "text": "The document was withdrawn by the vendor.",
+                },
+                {
+                    "category": "legal_disclaimer",
+                    "title": "Terms of Use",
+                    "text": "Synthetic fixture.",
+                },
+            ],
+        }
+    }
+
+
+def test_csaf_withdrawn_profile_is_parsed_as_withdrawn_document():
+    raw = json.dumps(withdrawn_doc()).encode("utf-8")
+
+    doc = parse_raw(raw)
+
+    assert doc.withdrawn is True
+    assert doc.withdrawal_reason == "The document was withdrawn by the vendor."
+    assert doc.claims == []
+    assert doc.warnings == []
+    assert doc.cve == CVE
+    assert doc.document_id == CVE
+    assert doc.document_version == "2"
+    assert doc.issued_at == datetime(2026, 1, 2, 3, 4, 5, tzinfo=timezone.utc)
+    assert doc.updated_at == datetime(2026, 2, 3, 4, 5, 6, tzinfo=timezone.utc)
+    assert doc.content_sha256 == hashlib.sha256(raw).hexdigest()
+
+
+def test_csaf_withdrawn_accepts_non_english_translated_title():
+    doc = parse_doc(withdrawn_doc(lang="de"))
+
+    assert doc.withdrawn is True
+    assert doc.withdrawal_reason == "The document was withdrawn by the vendor."
+
+
+@pytest.mark.parametrize(
+    "mutate, fragment",
+    [
+        (lambda d: d.update(product_tree={}), "product_tree"),
+        (lambda d: d.update(vulnerabilities=[]), "vulnerabilities"),
+        (lambda d: d["document"].pop("tracking"), "tracking"),
+        (lambda d: d["document"]["tracking"].pop("id"), "tracking.id"),
+        (
+            lambda d: d["document"]["tracking"].update(revision_history=[]),
+            "revision_history",
+        ),
+        (
+            lambda d: d["document"]["tracking"]["revision_history"].pop(),
+            "revision_history",
+        ),
+        (lambda d: d["document"].pop("notes"), "document.notes"),
+        (lambda d: d["document"].update(notes=[]), "nota 'description'"),
+        (
+            lambda d: d["document"]["notes"][0].update(category="summary"),
+            "nota 'description'",
+        ),
+        (
+            lambda d: d["document"]["notes"][0].update(title="Retirado"),
+            "Reasoning for Withdrawal",
+        ),
+        (
+            lambda d: d["document"]["notes"][0].update(text=""),
+            "'text'",
+        ),
+        (
+            lambda d: d["document"]["notes"].append(
+                {
+                    "category": "description",
+                    "title": "Reasoning for Withdrawal",
+                    "text": "Duplicate.",
+                }
+            ),
+            "exactamente una nota",
+        ),
+    ],
+)
+def test_invalid_csaf_withdrawn_profile_raises_provider_parse_error(mutate, fragment):
+    data = withdrawn_doc()
+    mutate(data)
+
+    with pytest.raises(ProviderParseError, match=fragment):
+        parse_doc(data)
+
+
+def test_csaf_superseded_category_is_not_treated_as_withdrawn():
+    data = withdrawn_doc()
+    data["document"]["category"] = "csaf_superseded"
+
+    with pytest.raises(ProviderParseError, match="csaf_withdrawn"):
+        parse_doc(data)

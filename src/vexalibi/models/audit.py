@@ -19,6 +19,7 @@ from vexalibi.models.vex import (
 class FetchStatus(StrEnum):
     OK = "ok"
     NOT_FOUND = "not_found"
+    WITHDRAWN = "withdrawn"
     ERROR = "error"
 
 
@@ -107,7 +108,7 @@ class ProviderStatus(BaseModel):
 
 
 class AuditReport(BaseModel):
-    schema_version: str = "vexalibi.report.v0.2"
+    schema_version: str = "vexalibi.report.v0.3"
     tool_version: str
     generated_at: datetime
     input: InputInfo

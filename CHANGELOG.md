@@ -7,6 +7,46 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0] - 2027-01-01
+
+### Added
+
+- Red Hat `deletions.csv` interpretation for `retirada`: when a Red Hat
+  document returns HTTP `404` and a previous valid `200` copy is cached,
+  VEXAlibi consults the official
+  `https://security.access.redhat.com/data/csaf/v2/vex/deletions.csv`. If the
+  relative VEX path is listed, retirement evidence uses `deleted` with the
+  deletion timestamp instead of generic `http_404`. The feed is loaded on
+  demand, reused in memory for up to 24 h by the same provider instance, and
+  falls back to `http_404` on feed errors or missing paths; it is not persisted
+  in SQLite.
+- CSAF 2.1 Withdrawn profile support (`document.category == "csaf_withdrawn"`)
+  in the Red Hat parser. The parser enforces the official profile (no
+  `product_tree` or `vulnerabilities`, `tracking.id`, at least two
+  `tracking.revision_history` entries, and one `description` note with
+  `Reasoning for Withdrawal` as title for English/unspecified documents or a
+  non-empty translated title otherwise), returns no claims, and exposes the
+  withdrawal reason.
+- `FetchOutcome.unavailable_value` / `unavailable_detail`, a provider hook to
+  classify `404` evidence, and `ProviderDocument.withdrawn` /
+  `withdrawal_reason` for retired-document evidence.
+- `FetchStatus.WITHDRAWN` (`provider_status` status `withdrawn`). A
+  `csaf_withdrawn` response is not cached and invalidates a previous valid
+  `200` cache entry; its previous `not_affected` claims become `retirada` with
+  `withdrawn` evidence, `field_path: /document/category`, and the withdrawal
+  reason in the evidence message.
+- Acceptance cases 9 and 10 covering Red Hat retirement through
+  `deletions.csv` and `csaf_withdrawn`, with synthetic fixtures and offline
+  transport mocks.
+- New `schema_version` `vexalibi.report.v0.3`.
+
+### Changed
+
+- `retirada` evidence supports `deleted` and `withdrawn` values in addition to
+  `fixed`, `affected`, `under_investigation`, `absent` and `http_404`, with
+  specific messages for `deletions.csv` and `csaf_withdrawn`.
+- Test suite expanded to 261 tests.
+
 ## [0.2.0] - 2026-12-31
 
 ### Added
@@ -82,6 +122,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - English README as the primary documentation, with a Spanish translation in
   `README.es.md`.
 
-[Unreleased]: https://github.com/AntonyCis/VEXAlibi/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/AntonyCis/VEXAlibi/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/AntonyCis/VEXAlibi/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/AntonyCis/VEXAlibi/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/AntonyCis/VEXAlibi/releases/tag/v0.1.0

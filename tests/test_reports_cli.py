@@ -174,7 +174,7 @@ def test_to_json_is_utf8_friendly_and_roundtrips(cached_report):
     # ensure_ascii=False: los acentos se conservan legibles en el JSON.
     assert "Comparación no concluyente" in text
     payload = json.loads(text)
-    assert payload["schema_version"] == "vexalibi.report.v0.2"
+    assert payload["schema_version"] == "vexalibi.report.v0.3"
     assert payload["tool_version"] == __version__
     assert payload["generated_at"].startswith("2026-12-30T12:00:00")
     assert payload["summary"]["review_items"] == 0

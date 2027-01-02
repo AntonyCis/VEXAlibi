@@ -30,9 +30,14 @@ class FetchOutcome:
     message: str | None = None
     warning: str | None = None
     # Copia previa en caché cuando la descarga cambió el contenido (HTTP 200)
-    # o cuando el documento dejó de publicarse (HTTP 404). No sustituye al
-    # documento vigente: se usa para detectar declaraciones retiradas.
+    # o cuando el documento dejó de publicarse (HTTP 404/retirado). No sustituye
+    # al documento vigente: se usa para detectar declaraciones retiradas.
     previous_document: ProviderDocument | None = None
+    # Valor y detalle para la evidencia de retirada cuando el documento ya no
+    # está disponible: ``http_404``, ``deleted`` (deletions.csv) o ``withdrawn``
+    # (perfil CSAF 2.1 csaf_withdrawn).
+    unavailable_value: str | None = None
+    unavailable_detail: str | None = None
 
 
 def _utcnow() -> datetime:
@@ -81,6 +86,21 @@ class VexProvider(ABC):
         content_sha256: str,
     ) -> ProviderDocument:
         """Convierte el JSON crudo en declaraciones normalizadas."""
+
+    def _not_found_evidence(
+        self,
+        cve: str,
+        *,
+        client: httpx.Client,
+        now: datetime,
+    ) -> tuple[str | None, str | None]:
+        """Clasifica un HTTP 404 cuando existe una copia previa válida.
+
+        Devuelve ``(valor, detalle)`` para la evidencia de retirada, o
+        ``(None, None)`` para conservar el valor genérico ``http_404``.
+        """
+
+        return None, None
 
     def fetch(
         self,
@@ -160,8 +180,17 @@ class VexProvider(ABC):
 
         if response.status_code == 404:
             previous_document: ProviderDocument | None = None
+            unavailable_value = "http_404"
+            unavailable_detail: str | None = None
             if entry is not None and entry.http_status == 200:
                 previous_document = self._previous_document_from_entry(entry)
+                if previous_document is not None:
+                    override_value, override_detail = self._not_found_evidence(
+                        cve, client=client, now=current
+                    )
+                    if override_value is not None:
+                        unavailable_value = override_value
+                        unavailable_detail = override_detail
                 # Un documento retirado no debe seguir sirviéndose desde caché
                 # en ejecuciones posteriores.
                 cache.delete(self.provider_id, cve)
@@ -174,6 +203,8 @@ class VexProvider(ABC):
                 document_url=url,
                 message="documento no publicado (HTTP 404)",
                 previous_document=previous_document,
+                unavailable_value=unavailable_value,
+                unavailable_detail=unavailable_detail,
             )
 
         if response.status_code >= 400:
@@ -200,6 +231,25 @@ class VexProvider(ABC):
                 cve=cve,
                 url=url,
                 reason=f"documento inválido para {cve} en {url}: {exc}",
+            )
+
+        if document.withdrawn:
+            previous_document = None
+            if entry is not None and entry.http_status == 200:
+                previous_document = self._previous_document_from_entry(entry)
+            # Un documento retirado no se cachea ni debe seguir sirviéndose
+            # desde una copia anterior.
+            if entry is not None:
+                cache.delete(self.provider_id, cve)
+            return FetchOutcome(
+                provider=self.provider_id,
+                cve=cve,
+                status=FetchStatus.WITHDRAWN,
+                document_url=url,
+                message="documento retirado (csaf_withdrawn)",
+                previous_document=previous_document,
+                unavailable_value="withdrawn",
+                unavailable_detail=document.withdrawal_reason,
             )
 
         previous_document: ProviderDocument | None = None

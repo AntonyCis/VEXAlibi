@@ -288,7 +288,7 @@ def test_audit_file_fills_input_info_and_hash(tmp_path):
     assert report.input.sha256 == hashlib.sha256(report_path.read_bytes()).hexdigest()
     assert report.input.artifact_name == "case1-ubuntu-jammy"
     assert report.input.artifact_type == "container_image"
-    assert report.schema_version == "vexalibi.report.v0.2"
+    assert report.schema_version == "vexalibi.report.v0.3"
     assert report.tool_version == __version__
     assert report.generated_at == NOW
     assert report.summary.sin_razon == 1

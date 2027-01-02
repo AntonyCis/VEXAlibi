@@ -1,4 +1,4 @@
-"""Registro de reglas activas en v0.2."""
+"""Registro de reglas activas en v0.3."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from vexalibi.rules.sin_razon import SinRazonRule
 
 
 def default_rules() -> list[Rule]:
-    """Reglas activas de VEXAlibi v0.2."""
+    """Reglas activas de VEXAlibi v0.3."""
 
     return [
         SinRazonRule(),

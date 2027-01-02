@@ -8,9 +8,9 @@
 > CLI de auditoría de declaraciones VEX `not_affected` de Red Hat y Ubuntu a partir de reportes JSON de Trivy.
 
 **VEXAlibi** es una CLI en Python que audita las declaraciones VEX `not_affected`
-de los catálogos oficiales de **Red Hat** (CSAF VEX 2.0) y **Ubuntu** (OpenVEX)
-a partir de un reporte JSON de [Trivy](https://trivy.dev), y señala las que
-conviene revisar.
+de los catálogos oficiales de **Red Hat** (CSAF VEX 2.0/2.1) y **Ubuntu**
+(OpenVEX) a partir de un reporte JSON de [Trivy](https://trivy.dev), y señala
+las que conviene revisar.
 
 No sustituye a Trivy ni a los proveedores: VEXAlibi no decide si un CVE te
 afecta. Su objetivo es acotar la revisión humana de declaraciones que (a) no
@@ -18,8 +18,10 @@ explican por qué el producto no está afectado, (b) contradicen lo que otro
 proveedor publica para el mismo CVE y paquete fuente, (c) están corroboradas
 por ambos proveedores o (d) fueron retiradas.
 
-> **v0.2**: emite los cuatro veredictos `sin_razon`, `disputada`, `respaldada`
-> y `retirada`. El reporte JSON usa `schema_version: "vexalibi.report.v0.2"`.
+> **v0.3**: emite los cuatro veredictos `sin_razon`, `disputada`, `respaldada`
+> y `retirada`, incluidas las retiradas de Red Hat registradas en
+> `deletions.csv` o señaladas por el perfil `csaf_withdrawn` de CSAF 2.1. El
+> reporte JSON usa `schema_version: "vexalibi.report.v0.3"`.
 >
 > Los mensajes de la CLI, los avisos y los nombres de los veredictos están
 > actualmente en español. Se citan literalmente en este documento para que
@@ -101,16 +103,30 @@ los documentos, de modo que un cambio de reglas no queda oculto por la caché.
   Si existía una copia válida `200` en caché y el proveedor ahora responde
   `404`, las declaraciones antiguas se evalúan como `retirada` en esa ejecución
   y la entrada de caché se invalida para no seguir sirviendo el documento
-  retirado.
-- Ante un error de red, HTTP (distinto del caso 404 anterior) o un documento
-  inválido, si hay una copia válida en caché se usa como respaldo y se emite un
-  aviso. Sin copia en caché, la consulta de ese proveedor queda como `error` en
-  `provider_status` y el aviso correspondiente, sin interrumpir la auditoría.
+  retirado. En Red Hat, ese mismo `404` con copia en caché consulta además el
+  archivo oficial
+  `https://security.access.redhat.com/data/csaf/v2/vex/deletions.csv`; si la
+  ruta del documento figura allí, la evidencia de retirada es `deleted` con la
+  marca de tiempo de eliminación en vez de `http_404`. El listado se carga bajo
+  demanda solo en ese caso, se reutiliza en memoria hasta 24 h dentro de la
+  misma instancia del proveedor y nunca se guarda en SQLite. Si el listado falla
+  o la ruta no figura, la evidencia vuelve a `http_404`.
+- Un documento `csaf_withdrawn` (perfil Withdrawn de CSAF 2.1) es válido pero no
+  se cachea. Si existía una copia válida `200` en caché, sus declaraciones
+  `not_affected` antiguas se evalúan como `retirada` con evidencia `withdrawn`
+  y el motivo de `document.notes`; la entrada de caché se invalida.
+  `provider_status` informa `withdrawn`.
+- Ante un error de red, HTTP (distinto de los casos 404/retirado anteriores) o
+  un documento inválido, si hay una copia válida en caché se usa como respaldo
+  y se emite un aviso. Sin copia en caché, la consulta de ese proveedor queda
+  como `error` en `provider_status` y el aviso correspondiente, sin interrumpir
+  la auditoría.
 - `--offline` solo considera utilizables las entradas con `http_status == 200`.
   Si falta el documento, el estado es `not_found` con el mensaje
   «sin documento en caché (modo offline)». El modo offline aún puede detectar
   retiradas por sustitución dentro del mismo documento OpenVEX, pero no cambios
-  entre versiones del documento ni un `404` nuevo.
+  entre versiones del documento, una nueva entrada `404`/`deleted` del listado
+  ni un documento `csaf_withdrawn` descargado.
 
 ## Qué revisa VEXAlibi
 
@@ -134,7 +150,7 @@ los documentos, de modo que un cambio de reglas no queda oculto por la caché.
    comparaciones entre proveedores.
 5. Construye un `ReviewFinding` por cada par (declaración, veredicto) e
    informa avisos de cobertura y comparación.
-6. Emite una tabla legible o un JSON (`schema_version: "vexalibi.report.v0.2"`).
+6. Emite una tabla legible o un JSON (`schema_version: "vexalibi.report.v0.3"`).
 
 Los avisos no son veredictos. Por ejemplo, «Cobertura: ninguna declaración
 `not_affected` cubre los hallazgos de …» indica que no hay nada que auditar
@@ -217,7 +233,7 @@ de la justificación/impacto propio, evidencia `COMPARISON` con valor
 ### Regla `retirada`
 
 Se emite cuando una declaración `not_affected` que cubría un hallazgo ya no está
-vigente en el catálogo oficial del proveedor. Se detecta de tres formas:
+vigente en el catálogo oficial del proveedor. Se detecta de cuatro formas:
 
 1. **Sustitución dentro del mismo documento OpenVEX**: un statement posterior
    para el mismo CVE y producto (ordenado por timestamp efectivo, con el
@@ -233,22 +249,34 @@ vigente en el catálogo oficial del proveedor. Se detecta de tres formas:
    si el producto ya no aparece, `retirada` lleva `absent`.
 3. **Documento no publicado (`404` tras una copia `200` en caché)**: cada
    declaración `not_affected` anterior que cubre un hallazgo pasa a `retirada`
-   con evidencia `http_404`. Después se elimina la entrada de caché.
+   con evidencia `http_404`, o con `deleted` más la marca de tiempo de
+   eliminación cuando `deletions.csv` de Red Hat confirma la retirada. Después
+   se elimina la entrada de caché.
+4. **Withdrawn de CSAF 2.1 (`csaf_withdrawn` tras una copia `200` en caché)**:
+   Red Hat (o cualquier proveedor CSAF 2.1 servido por el parser) puede
+   responder `200` con un documento del perfil Withdrawn (sin `product_tree` ni
+   `vulnerabilities`, con una nota `Reasoning for Withdrawal` y al menos dos
+   entradas en el historial de revisiones). Sus declaraciones anteriores pasan a
+   `retirada` con evidencia `withdrawn` y el motivo del retiro. El documento
+   retirado no se cachea y la entrada de caché se elimina.
 
 `retirada` es excluyente y tiene prioridad sobre las demás reglas para esa
 declaración. La declaración del ítem es la **antigua** `not_affected` (su
 `claim_id`, versión y URL). Cada ítem incluye también evidencia `RETIREMENT`
-cuyo `value` es `fixed`, `affected`, `under_investigation`, `absent` o
-`http_404`; `claim_id` apunta al statement sustituto cuando existe y
-`other_claim_ids` lista la declaración retirada. Si hay ítems `retirada` que
-cubren los hallazgos de un CVE, no se añade el aviso de cobertura de ese CVE.
+cuyo `value` es `fixed`, `affected`, `under_investigation`, `absent`,
+`http_404`, `deleted` o `withdrawn`; `claim_id` apunta al statement sustituto
+cuando existe y `other_claim_ids` lista la declaración retirada. Para
+`withdrawn`, `field_path` es `/document/category`; `deleted` y `withdrawn`
+incluyen su detalle (marca de tiempo o motivo) en el mensaje de evidencia. Si
+hay ítems `retirada` que cubren los hallazgos de un CVE, no se añade el aviso de
+cobertura de ese CVE.
 
 La detección de retiradas entre versiones del documento depende de tener una
 copia válida previa en caché y de salir a la red (vencimiento del TTL o
 `--refresh`). Una instalación nueva o un `404` sin copia previa en caché no
-pueden distinguir un documento nunca publicado de uno retirado. El archivo
-`deletions.csv` de Red Hat y el perfil `csaf_withdrawn` de CSAF 2.1 no se leen
-en v0.2.
+pueden distinguir un documento nunca publicado de uno retirado. `deletions.csv`
+de Red Hat es una confirmación de mejor esfuerzo para un `404` con copia en
+caché; `csaf_superseded` no se trata como retiro.
 
 ### Emparejamiento directo con el hallazgo
 
@@ -270,7 +298,7 @@ en v0.2.
 ### Emparejamiento entre proveedores
 
 Los nombres de paquete fuente se normalizan a minúsculas. Existe una tabla
-explícita `SOURCE_ALIASES` en `src/vexalibi/matching.py`, **vacía en v0.2 a
+explícita `SOURCE_ALIASES` en `src/vexalibi/matching.py`, **vacía en v0.3 a
 propósito**: no se asumen equivalencias no verificadas ni se hace coincidencia
 difusa. Por ejemplo, `openssh` ↔ `openssh` es comparable; `httpd` ↔ `apache2`
 no lo es y produce un aviso de comparación no concluyente. Añadir un alias
@@ -295,20 +323,30 @@ Los avisos se deduplican preservando el orden.
 
 | Proveedor | Formato | URL oficial |
 | --- | --- | --- |
-| Red Hat | CSAF VEX 2.0 (`csaf_vex`) | `https://security.access.redhat.com/data/csaf/v2/vex/{YYYY}/cve-{YYYY}-{NNNN}.json` |
+| Red Hat | CSAF VEX 2.0 (`csaf_vex`) / CSAF 2.1 (`csaf_withdrawn`) | `https://security.access.redhat.com/data/csaf/v2/vex/{YYYY}/cve-{YYYY}-{NNNN}.json` |
+| Red Hat | Listado de documentos eliminados | `https://security.access.redhat.com/data/csaf/v2/vex/deletions.csv` |
 | Ubuntu | OpenVEX | `https://raw.githubusercontent.com/canonical/ubuntu-security-notices/main/vex/cve/{YYYY}/{CVE-YYYY-NNNN}.json` |
 
 Solo se usan campos documentados oficialmente por Trivy, CSAF y OpenVEX; los
 detalles de cada mapeo están en `src/vexalibi/providers/redhat.py` y
 `src/vexalibi/providers/ubuntu.py`.
 
-- **CSAF (Red Hat)**: `document.category` debe ser `csaf_vex`;
-  `product_status.known_not_affected`, `known_affected`, `fixed` y
-  `under_investigation`; `flags[].label` como justificación (solo para sus
-  `product_ids`); `threats[]` con `category == "impact"` como explicación
-  (solo para sus `product_ids`); `notes[]` como contexto. Las etiquetas de
-  `flags` desconocidas se ignoran con aviso. Los productos se resuelven por
-  `product_tree.branches` y `relationships` (con protección ante ciclos).
+- **CSAF (Red Hat)**: `document.category` puede ser `csaf_vex` o
+  `csaf_withdrawn`. Para `csaf_vex`: `product_status.known_not_affected`,
+  `known_affected`, `fixed` y `under_investigation`; `flags[].label` como
+  justificación (solo para sus `product_ids`); `threats[]` con
+  `category == "impact"` como explicación (solo para sus `product_ids`);
+  `notes[]` como contexto. Las etiquetas de `flags` desconocidas se ignoran con
+  aviso. Los productos se resuelven por `product_tree.branches` y
+  `relationships` (con protección ante ciclos). Para `csaf_withdrawn`, el parser
+  exige el perfil Withdrawn de CSAF 2.1: sin `product_tree` ni
+  `vulnerabilities`, con `tracking.id`, al menos dos entradas en
+  `tracking.revision_history` y exactamente una nota `description` con título
+  `Reasoning for Withdrawal` en inglés/idioma no especificado (título traducido
+  no vacío en otros idiomas). No produce declaraciones y conserva el texto de la
+  nota como motivo del retiro. `deletions.csv` tiene el formato documentado de
+  dos columnas (ruta relativa del VEX y timestamp RFC 3339) y solo se lee como
+  confirmación de mejor esfuerzo tras un `404` de Red Hat con copia en caché.
 - **OpenVEX (Ubuntu)**: `@context` debe declarar `openvex.dev/ns`; cada
   `statements[]` aporta `status`, `justification`, `impact_statement` y
   `status_notes`; los productos salen de `products[].@id` e
@@ -318,9 +356,9 @@ detalles de cada mapeo están en `src/vexalibi/providers/redhat.py` y
   release normalizada). Los statements se ordenan por timestamp efectivo
   (timestamp del statement o del documento), con la posición posterior en
   `statements[]` ganando empates; un statement posterior reemplaza a uno
-  anterior para el mismo producto. CSAF 2.0 no tiene perfil de retiro y cada
-  producto tiene un único estado, así que los retiros de Red Hat se observan
-  como un documento modificado o un `404`.
+  anterior para el mismo producto. Cada producto CSAF tiene un único estado, así
+  que los retiros de Red Hat se observan mediante documentos revisados, un `404`
+  confirmado por `deletions.csv` o un documento `csaf_withdrawn`.
 
 No se confía en el campo aplanado `Statement` / `Source` de Trivy: Trivy
 guarda solo el último estado VEX por hallazgo, en OpenVEX `Statement` es el
@@ -345,7 +383,7 @@ src/vexalibi/
 ├── inputs/trivy.py      # Adaptador de entrada Trivy
 ├── providers/
 │   ├── base.py          # Interfaz VexProvider, descarga, caché, fallback
-│   ├── redhat.py        # Parser CSAF VEX 2.0
+│   ├── redhat.py        # Parser CSAF VEX 2.0/2.1 y consulta de deletions.csv
 │   └── ubuntu.py        # Parser OpenVEX
 ├── rules/
 │   ├── base.py          # Rule, RuleHit, AuditContext, ComparisonAssessment, RetirementAssessment
@@ -353,7 +391,7 @@ src/vexalibi/
 │   ├── disputada.py     # Regla disputada
 │   ├── respaldada.py    # Regla respaldada
 │   ├── retirada.py      # Regla retirada y ayudas de comparación de versiones
-│   └── registry.py      # Reglas activas en v0.2
+│   └── registry.py      # Reglas activas en v0.3
 └── reports/
     ├── json_report.py   # Serialización JSON del AuditReport
     └── table.py         # Tabla Rich (marco ASCII, salida cp1252-segura)
@@ -374,8 +412,9 @@ registra en `rules/registry.py`; un formato de salida nuevo consume
 `claims`) y `warnings`.
 
 `ReviewFinding` incluye `declaration`, `evidence`, `counter_claims` (para
-`disputada`) y `supporting_claims` (para `respaldada`). `EvidenceKind` añade
-`RETIREMENT` en v0.2.
+`disputada`) y `supporting_claims` (para `respaldada`). `EvidenceKind` incluye
+`RETIREMENT` (añadido en v0.2). `provider_status[].status` es `ok`, `not_found`,
+`withdrawn` o `error`.
 
 `claims_evaluated` cuenta las declaraciones `not_affected` que cubren algún
 hallazgo y fueron evaluadas, incluidas las declaraciones de una copia previa en
@@ -384,7 +423,7 @@ que requieren revisión: `sin_razon + disputada + retirada`; `respaldada` es
 positivo y no suma a `review_items`. Una declaración puede generar dos ítems de
 revisión (`sin_razon` y `disputada`).
 
-## Limitaciones conocidas (v0.2)
+## Limitaciones conocidas (v0.3)
 
 - Solo Red Hat y Ubuntu; solo reportes JSON de Trivy.
 - Sin alias de paquetes fuente entre distribuciones (`SOURCE_ALIASES` vacía).
@@ -399,8 +438,12 @@ revisión (`sin_razon` y `disputada`).
   `--refresh`). Una instalación nueva o el modo offline solo pueden detectar la
   sustitución dentro del mismo documento OpenVEX. Un `404` sin copia previa en
   caché se reporta como `not_found`, no como `retirada`.
-- `deletions.csv` de Red Hat y el perfil `csaf_withdrawn` de CSAF 2.1 no se
-  interpretan.
+- `deletions.csv` de Red Hat solo se consulta bajo demanda ante un `404` con
+  copia válida previa en caché. El listado es grande (~15 MB), no se persiste en
+  SQLite y no se puede consultar en modo offline; si no está disponible o no
+  contiene la ruta, la evidencia de retirada vuelve a `http_404`. Un documento
+  `csaf_withdrawn` solo produce `retirada` si se descarga al revalidar y existe
+  una copia válida previa; `csaf_superseded` no se trata como retiro.
 - Un reporte de Trivy filtrado con VEX y sin `--show-suppressed` no incluye los
   hallazgos ocultos, por lo que no pueden auditarse.
 - La inferencia de paquete fuente en OpenVEX depende de que el statement
@@ -412,9 +455,10 @@ revisión (`sin_razon` y `disputada`).
 python -m pytest
 ```
 
-Las pruebas no usan red: los documentos se sirven con `httpx.MockTransport` o
-desde una caché SQLite precargada con fixtures sintéticas de estructura
-oficial. `tests/test_acceptance.py` cubre los ocho casos aprobados:
+Las pruebas no usan red: los documentos y listados se sirven con
+`httpx.MockTransport` o desde una caché SQLite precargada con fixtures
+sintéticas de estructura oficial. `tests/test_acceptance.py` cubre los diez
+casos aprobados:
 
 1. `not_affected` sin justificación ni explicación → `sin_razon`.
 2. `not_affected` de Ubuntu con justificación e impacto frente a `fixed` de
@@ -432,6 +476,12 @@ oficial. `tests/test_acceptance.py` cubre los ocho casos aprobados:
    evidencia.
 8. Documento en caché que ahora responde HTTP `404` → `retirada` con evidencia
    `http_404`, entrada de caché invalidada y sin aviso de cobertura.
+9. Documento de Red Hat en caché que ahora responde HTTP `404` y figura en
+   `deletions.csv` → `retirada` con evidencia `deleted` y marca de tiempo de
+   eliminación, entrada de caché invalidada y sin aviso de cobertura.
+10. Documento de Red Hat en caché reemplazado por un `csaf_withdrawn` de CSAF
+    2.1 → `retirada` con evidencia `withdrawn` y el motivo del retiro,
+    `provider_status` `withdrawn`, entrada de caché invalidada.
 
 ## Comunidad y contribución
 

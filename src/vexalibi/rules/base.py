@@ -28,6 +28,7 @@ class RetirementAssessment:
     value: str
     cause: str
     replacement_claim: VexClaim | None = None
+    detail: str | None = None
 
 
 @dataclass(frozen=True)

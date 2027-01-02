@@ -1,4 +1,4 @@
-"""Los ocho casos de aceptación aprobados para VEXAlibi v0.2."""
+"""Los diez casos de aceptación aprobados para VEXAlibi v0.3."""
 
 from __future__ import annotations
 
@@ -94,7 +94,7 @@ def test_case_1_sin_razon_en_ubuntu(run_case):
     )
 
     payload = json.loads(to_json(report))
-    assert payload["schema_version"] == "vexalibi.report.v0.2"
+    assert payload["schema_version"] == "vexalibi.report.v0.3"
     assert payload["tool_version"] == __version__
     assert report.generated_at == NOW
     assert payload["summary"] == {
@@ -501,3 +501,166 @@ def test_case_8_retirada_por_http_404_tras_copia_en_cache(cached_report):
     # La copia retirada se invalida: no se vuelve a servir en ejecuciones posteriores.
     with SQLiteCache(cache_path) as cache:
         assert cache.get(ProviderId.UBUNTU, "CVE-2099-0008") is None
+
+
+def test_case_9_retirada_redhat_por_deletions_csv(cached_report):
+    """Caso 9: Red Hat responde 404 y deletions.csv confirma la eliminación."""
+
+    report_path, cache_path = cached_report(
+        "case9", [(ProviderId.REDHAT, "CVE-2099-0009")]
+    )
+    provider = RedHatCSAFProvider()
+    redhat_url = provider.document_url("CVE-2099-0009")
+    ubuntu_url = UbuntuOpenVEXProvider().document_url("CVE-2099-0009")
+    deletions_url = provider.deletions_url()
+    feed = (FIXTURES / "redhat" / "deletions.csv").read_bytes()
+    seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        seen.append(url)
+        if url == redhat_url:
+            return httpx.Response(404)
+        if url == deletions_url:
+            return httpx.Response(200, content=feed)
+        assert url == ubuntu_url
+        return httpx.Response(404)
+
+    with _client(handler) as client:
+        report = audit_file(
+            report_path,
+            cache_path=cache_path,
+            http_client=client,
+            now=NOW,
+        )
+
+    assert seen == [redhat_url, deletions_url, ubuntu_url]
+    assert report.summary.findings == 1
+    assert report.summary.unique_cves == 1
+    assert report.summary.claims_evaluated == 1
+    assert report.summary.review_items == 1
+    assert report.summary.sin_razon == 0
+    assert report.summary.disputada == 0
+    assert report.summary.respaldada == 0
+    assert report.summary.retirada == 1
+    assert report.warnings == []
+
+    assert len(report.items) == 1
+    item = report.items[0]
+    assert item.verdict is Verdict.RETIRADA
+    assert item.rule_id == "retirada"
+    assert item.provider is ProviderId.REDHAT
+    assert item.declaration.status is VexStatus.NOT_AFFECTED
+    assert item.declaration.document_version == "1"
+    assert item.declaration.document_url == redhat_url
+
+    retirement = [
+        evidence for evidence in item.evidence if evidence.kind is EvidenceKind.RETIREMENT
+    ]
+    assert len(retirement) == 1
+    event = retirement[0]
+    assert event.value == "deleted"
+    assert event.claim_id is None
+    assert event.other_claim_ids == [item.declaration.claim_id]
+    assert event.document_url == redhat_url
+    assert event.field_path is None
+    assert "deletions.csv" in (event.message or "")
+    assert "2026-12-30T17:12:06+00:00" in (event.message or "")
+    assert "eliminó" in item.message
+    assert "deletions.csv" in item.message
+
+    statuses = _status_map(report)
+    assert statuses[(ProviderId.REDHAT, "CVE-2099-0009")].status is FetchStatus.NOT_FOUND
+    assert statuses[(ProviderId.REDHAT, "CVE-2099-0009")].claims == 0
+    assert statuses[(ProviderId.UBUNTU, "CVE-2099-0009")].status is FetchStatus.NOT_FOUND
+    assert not any("Cobertura" in warning for warning in report.warnings)
+
+    with SQLiteCache(cache_path) as cache:
+        assert cache.get(ProviderId.REDHAT, "CVE-2099-0009") is None
+
+
+def test_case_10_retirada_redhat_por_csaf_withdrawn(cached_report):
+    """Caso 10: Red Hat sirve un documento CSAF 2.1 csaf_withdrawn."""
+
+    report_path, cache_path = cached_report(
+        "case10", [(ProviderId.REDHAT, "CVE-2099-0010")]
+    )
+    provider = RedHatCSAFProvider()
+    redhat_url = provider.document_url("CVE-2099-0010")
+    ubuntu_url = UbuntuOpenVEXProvider().document_url("CVE-2099-0010")
+    withdrawn_raw = (
+        FIXTURES / "redhat" / "CVE-2099-0010-withdrawn.json"
+    ).read_bytes()
+    seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        seen.append(url)
+        if url == redhat_url:
+            return httpx.Response(
+                200,
+                content=withdrawn_raw,
+                headers={"content-type": "application/json"},
+            )
+        assert url == ubuntu_url
+        return httpx.Response(404)
+
+    with _client(handler) as client:
+        report = audit_file(
+            report_path,
+            cache_path=cache_path,
+            http_client=client,
+            now=NOW,
+        )
+
+    assert seen == [redhat_url, ubuntu_url]
+    assert report.summary.findings == 1
+    assert report.summary.unique_cves == 1
+    assert report.summary.claims_evaluated == 1
+    assert report.summary.review_items == 1
+    assert report.summary.sin_razon == 0
+    assert report.summary.disputada == 0
+    assert report.summary.respaldada == 0
+    assert report.summary.retirada == 1
+    assert report.warnings == []
+
+    assert len(report.items) == 1
+    item = report.items[0]
+    assert item.verdict is Verdict.RETIRADA
+    assert item.rule_id == "retirada"
+    assert item.provider is ProviderId.REDHAT
+    assert item.declaration.status is VexStatus.NOT_AFFECTED
+    assert item.declaration.document_version == "1"
+    assert item.declaration.document_url == redhat_url
+
+    retirement = [
+        evidence for evidence in item.evidence if evidence.kind is EvidenceKind.RETIREMENT
+    ]
+    assert len(retirement) == 1
+    event = retirement[0]
+    assert event.value == "withdrawn"
+    assert event.claim_id is None
+    assert event.other_claim_ids == [item.declaration.claim_id]
+    assert event.document_url == redhat_url
+    assert event.field_path == "/document/category"
+    assert "csaf_withdrawn" in (event.message or "")
+    assert "Reasoning for Withdrawal" not in (event.message or "")
+    assert "withdrawn because Red Hat" in (event.message or "")
+    assert "retiró" in item.message
+    assert "csaf_withdrawn" in item.message
+
+    statuses = _status_map(report)
+    assert statuses[(ProviderId.REDHAT, "CVE-2099-0010")].status is FetchStatus.WITHDRAWN
+    assert statuses[(ProviderId.REDHAT, "CVE-2099-0010")].claims == 0
+    assert statuses[(ProviderId.UBUNTU, "CVE-2099-0010")].status is FetchStatus.NOT_FOUND
+    assert not any("Cobertura" in warning for warning in report.warnings)
+
+    payload = json.loads(to_json(report))
+    assert payload["schema_version"] == "vexalibi.report.v0.3"
+    status_by_provider = {
+        entry["provider"]: entry["status"] for entry in payload["provider_status"]
+    }
+    assert status_by_provider["redhat"] == "withdrawn"
+
+    with SQLiteCache(cache_path) as cache:
+        assert cache.get(ProviderId.REDHAT, "CVE-2099-0010") is None

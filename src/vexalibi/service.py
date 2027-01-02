@@ -176,7 +176,10 @@ def audit_bytes(
         warnings.append("El reporte de Trivy no contiene CVE auditables.")
 
     docs: dict[tuple[ProviderId, str], ProviderDocument] = {}
-    previous_docs: dict[tuple[ProviderId, str], tuple[ProviderDocument, bool]] = {}
+    # (documento previo, valor de no disponibilidad, detalle de no disponibilidad)
+    previous_docs: dict[
+        tuple[ProviderId, str], tuple[ProviderDocument, str | None, str | None]
+    ] = {}
     provider_statuses: list[ProviderStatus] = []
 
     client_manager = (
@@ -203,7 +206,8 @@ def audit_bytes(
                     if outcome.previous_document is not None:
                         previous_docs[(provider.provider_id, cve)] = (
                             outcome.previous_document,
-                            outcome.status == FetchStatus.NOT_FOUND,
+                            outcome.unavailable_value,
+                            outcome.unavailable_detail,
                         )
                     provider_statuses.append(
                         ProviderStatus(
@@ -265,7 +269,11 @@ def audit_bytes(
 
     # Declaraciones not_affected de una copia previa en caché que ahora están
     # retiradas (documento revisado o dejó de publicarse con HTTP 404).
-    for (provider_id, cve), (previous_doc, not_published) in previous_docs.items():
+    for (provider_id, cve), (
+        previous_doc,
+        unavailable_value,
+        unavailable_detail,
+    ) in previous_docs.items():
         cve_findings = findings_by_cve.get(cve, [])
         if not cve_findings:
             continue
@@ -284,7 +292,9 @@ def audit_bytes(
             assessment = retirement_for_previous_claim(
                 previous_claim,
                 current_claims,
-                not_published=not_published,
+                not_published=unavailable_value is not None,
+                not_published_value=unavailable_value or "http_404",
+                not_published_detail=unavailable_detail,
             )
             if assessment is None:
                 continue

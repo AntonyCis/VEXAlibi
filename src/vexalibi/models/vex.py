@@ -103,3 +103,7 @@ class ProviderDocument(BaseModel):
     content_sha256: str
     claims: list[VexClaim] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
+    # Perfil CSAF 2.1 ``csaf_withdrawn``: documento válido pero retirado, sin
+    # product_tree ni vulnerabilities.
+    withdrawn: bool = False
+    withdrawal_reason: str | None = None

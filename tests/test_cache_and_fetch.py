@@ -772,3 +772,204 @@ def test_redhat_provider_fetch_and_cache_with_mock_transport(tmp_path):
     assert record.etag == '"rh-v1"'
     assert record.body == raw
     assert record.url == url
+
+
+def _put_redhat(cache: SQLiteCache, cve: str, raw: bytes, *, fetched_at: datetime) -> None:
+    provider = RedHatCSAFProvider()
+    cache.put(
+        ProviderId.REDHAT,
+        cve,
+        url=provider.document_url(cve),
+        http_status=200,
+        body=raw,
+        content_type="application/json",
+        fetched_at=fetched_at,
+    )
+
+
+def test_redhat_404_after_cache_uses_deletions_csv_evidence(tmp_path):
+    provider = RedHatCSAFProvider()
+    cve = "CVE-2099-0009"
+    raw = fixture_bytes(ProviderId.REDHAT, cve)
+    doc_url = provider.document_url(cve)
+    deletions_url = provider.deletions_url()
+    feed = (
+        b'"2099/cve-2099-0011.json","2026-12-30T18:00:00+00:00"\n'
+        b'"2099/cve-2099-0009.json","2026-12-30T17:12:06+00:00"\n'
+    )
+    seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(str(request.url))
+        if str(request.url) == deletions_url:
+            return httpx.Response(200, content=feed, headers={"content-type": "text/csv"})
+        assert str(request.url) == doc_url
+        return httpx.Response(404)
+
+    with SQLiteCache(tmp_path / "cache.sqlite3") as cache, _client(handler) as client:
+        _put_redhat(cache, cve, raw, fetched_at=NOW - timedelta(days=2))
+        outcome = provider.fetch(cve, cache=cache, client=client, now=NOW)
+
+        assert cache.get(ProviderId.REDHAT, cve) is None
+
+    assert seen == [doc_url, deletions_url]
+    assert outcome.status is FetchStatus.NOT_FOUND
+    assert outcome.previous_document is not None
+    assert outcome.unavailable_value == "deleted"
+    assert outcome.unavailable_detail == "2026-12-30T17:12:06+00:00"
+
+
+def test_redhat_404_feed_failure_falls_back_to_http_404(tmp_path):
+    provider = RedHatCSAFProvider()
+    cve = "CVE-2099-0009"
+    raw = fixture_bytes(ProviderId.REDHAT, cve)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if str(request.url) == provider.deletions_url():
+            return httpx.Response(503)
+        return httpx.Response(404)
+
+    with SQLiteCache(tmp_path / "cache.sqlite3") as cache, _client(handler) as client:
+        _put_redhat(cache, cve, raw, fetched_at=NOW - timedelta(days=2))
+        outcome = provider.fetch(cve, cache=cache, client=client, now=NOW)
+
+    assert outcome.status is FetchStatus.NOT_FOUND
+    assert outcome.previous_document is not None
+    assert outcome.unavailable_value == "http_404"
+    assert outcome.unavailable_detail is None
+
+
+def test_redhat_404_missing_from_deletions_csv_falls_back_to_http_404(tmp_path):
+    provider = RedHatCSAFProvider()
+    cve = "CVE-2099-0009"
+    raw = fixture_bytes(ProviderId.REDHAT, cve)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if str(request.url) == provider.deletions_url():
+            return httpx.Response(
+                200,
+                content=b'"2099/cve-2099-0011.json","2026-12-30T18:00:00+00:00"\n',
+            )
+        return httpx.Response(404)
+
+    with SQLiteCache(tmp_path / "cache.sqlite3") as cache, _client(handler) as client:
+        _put_redhat(cache, cve, raw, fetched_at=NOW - timedelta(days=2))
+        outcome = provider.fetch(cve, cache=cache, client=client, now=NOW)
+
+    assert outcome.status is FetchStatus.NOT_FOUND
+    assert outcome.unavailable_value == "http_404"
+    assert outcome.unavailable_detail is None
+
+
+def test_redhat_deletions_feed_is_reused_within_provider_instance(tmp_path):
+    provider = RedHatCSAFProvider()
+    feed = (
+        b'"2099/cve-2099-0009.json","2026-12-30T17:12:06+00:00"\n'
+        b'"2099/cve-2099-0011.json","2026-12-30T18:00:00+00:00"\n'
+    )
+    feed_calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal feed_calls
+        if str(request.url) == provider.deletions_url():
+            feed_calls += 1
+            return httpx.Response(200, content=feed)
+        return httpx.Response(404)
+
+    base_raw = fixture_bytes(ProviderId.REDHAT, "CVE-2099-0009")
+    second_raw = base_raw.replace(b"CVE-2099-0009", b"CVE-2099-0011")
+
+    with SQLiteCache(tmp_path / "cache.sqlite3") as cache, _client(handler) as client:
+        _put_redhat(
+            cache,
+            "CVE-2099-0009",
+            base_raw,
+            fetched_at=NOW - timedelta(days=2),
+        )
+        _put_redhat(
+            cache,
+            "CVE-2099-0011",
+            second_raw,
+            fetched_at=NOW - timedelta(days=2),
+        )
+        first = provider.fetch(
+            "CVE-2099-0009", cache=cache, client=client, now=NOW
+        )
+        second = provider.fetch(
+            "CVE-2099-0011", cache=cache, client=client, now=NOW
+        )
+
+    assert feed_calls == 1
+    assert first.unavailable_value == "deleted"
+    assert first.unavailable_detail == "2026-12-30T17:12:06+00:00"
+    assert second.unavailable_value == "deleted"
+    assert second.unavailable_detail == "2026-12-30T18:00:00+00:00"
+
+
+def test_redhat_404_without_previous_cache_does_not_fetch_deletions_csv(tmp_path):
+    provider = RedHatCSAFProvider()
+    seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(str(request.url))
+        return httpx.Response(404)
+
+    with SQLiteCache(tmp_path / "cache.sqlite3") as cache, _client(handler) as client:
+        outcome = provider.fetch(
+            "CVE-2099-0009", cache=cache, client=client, now=NOW
+        )
+
+    assert seen == [provider.document_url("CVE-2099-0009")]
+    assert outcome.status is FetchStatus.NOT_FOUND
+    assert outcome.previous_document is None
+    assert outcome.unavailable_value == "http_404"
+
+
+def test_redhat_csaf_withdrawn_returns_withdrawn_and_invalidates_cache(tmp_path):
+    provider = RedHatCSAFProvider()
+    cve = "CVE-2099-0010"
+    old_raw = fixture_bytes(ProviderId.REDHAT, cve)
+    withdrawn_raw = fixture_bytes(ProviderId.REDHAT, "CVE-2099-0010-withdrawn")
+    seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(str(request.url))
+        return httpx.Response(
+            200,
+            content=withdrawn_raw,
+            headers={"content-type": "application/json"},
+        )
+
+    with SQLiteCache(tmp_path / "cache.sqlite3") as cache, _client(handler) as client:
+        _put_redhat(cache, cve, old_raw, fetched_at=NOW - timedelta(days=2))
+        outcome = provider.fetch(cve, cache=cache, client=client, now=NOW)
+
+        assert cache.get(ProviderId.REDHAT, cve) is None
+
+    assert seen == [provider.document_url(cve)]
+    assert outcome.status is FetchStatus.WITHDRAWN
+    assert outcome.document is None
+    assert outcome.message == "documento retirado (csaf_withdrawn)"
+    assert outcome.previous_document is not None
+    assert len(outcome.previous_document.claims) == 1
+    assert outcome.unavailable_value == "withdrawn"
+    assert outcome.unavailable_detail is not None
+    assert "withdrawn" in outcome.unavailable_detail
+
+
+def test_redhat_csaf_withdrawn_without_previous_cache_is_withdrawn(tmp_path):
+    provider = RedHatCSAFProvider()
+    cve = "CVE-2099-0010"
+    withdrawn_raw = fixture_bytes(ProviderId.REDHAT, "CVE-2099-0010-withdrawn")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=withdrawn_raw)
+
+    with SQLiteCache(tmp_path / "cache.sqlite3") as cache, _client(handler) as client:
+        outcome = provider.fetch(cve, cache=cache, client=client, now=NOW)
+
+        assert cache.get(ProviderId.REDHAT, cve) is None
+
+    assert outcome.status is FetchStatus.WITHDRAWN
+    assert outcome.previous_document is None
+    assert outcome.unavailable_value == "withdrawn"

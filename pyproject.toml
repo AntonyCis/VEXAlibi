@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "vexalibi"
-version = "0.2.0"
+version = "0.3.0"
 description = "CLI for auditing VEX not_affected claims from Red Hat and Ubuntu against Trivy JSON reports"
 license = "MIT"
 license-files = ["LICENSE"]

@@ -111,6 +111,8 @@ def retirement_for_previous_claim(
     current_claims: list[VexClaim],
     *,
     not_published: bool,
+    not_published_value: str = "http_404",
+    not_published_detail: str | None = None,
 ) -> RetirementAssessment | None:
     """Compara una declaración de una copia previa con el documento actual."""
 
@@ -118,7 +120,11 @@ def retirement_for_previous_claim(
         return None
 
     if not_published:
-        return RetirementAssessment(value="http_404", cause="not_published")
+        return RetirementAssessment(
+            value=not_published_value,
+            cause="not_published",
+            detail=not_published_detail,
+        )
 
     peers = _peers_for_product(previous_claim, current_claims)
     if not peers:
@@ -144,6 +150,12 @@ def _evidence_message(
             f"como {assessment.value}{claim_hint}."
         )
     if assessment.cause == "not_published":
+        if assessment.value == "deleted":
+            timestamp = f" ({assessment.detail})" if assessment.detail else ""
+            return f"El documento oficial figura como eliminado en deletions.csv{timestamp}."
+        if assessment.value == "withdrawn":
+            reason = f" Motivo: {assessment.detail}" if assessment.detail else ""
+            return f"El documento CSAF oficial está retirado (csaf_withdrawn).{reason}"
         return "El documento oficial del proveedor respondió HTTP 404."
     if replacement is not None:
         return (
@@ -175,10 +187,21 @@ class RetiradaRule(Rule):
                 "la declaración not_affected quedó retirada."
             )
         elif assessment.cause == "not_published":
-            message = (
-                f"{label} ya no publica el documento VEX de {claim.cve} (HTTP 404); "
-                "las declaraciones not_affected que contenía quedaron retiradas."
-            )
+            if assessment.value == "deleted":
+                message = (
+                    f"{label} eliminó el documento VEX de {claim.cve} (deletions.csv); "
+                    "las declaraciones not_affected que contenía quedaron retiradas."
+                )
+            elif assessment.value == "withdrawn":
+                message = (
+                    f"{label} retiró el documento VEX de {claim.cve} (csaf_withdrawn); "
+                    "las declaraciones not_affected que contenía quedaron retiradas."
+                )
+            else:
+                message = (
+                    f"{label} ya no publica el documento VEX de {claim.cve} (HTTP 404); "
+                    "las declaraciones not_affected que contenía quedaron retiradas."
+                )
         elif replacement is not None:
             message = (
                 f"{label} ya no mantiene not_affected para {product_id}: la versión "
@@ -203,7 +226,12 @@ class RetiradaRule(Rule):
             field_path=(
                 replacement.source_ref.raw_pointer
                 if replacement is not None
-                else None
+                else (
+                    "/document/category"
+                    if assessment.cause == "not_published"
+                    and assessment.value == "withdrawn"
+                    else None
+                )
             ),
             value=value,
             other_claim_ids=[claim.claim_id],

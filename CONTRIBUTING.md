@@ -97,7 +97,7 @@ tests/
 - Do not add fuzzy matching or guess package names. Cross-vendor source keys
   are compared by normalized name only.
 - `SOURCE_ALIASES` in `src/vexalibi/matching.py` is intentionally empty in
-  v0.2. Adding an alias requires a verifiable source and tests that justify
+  v0.3. Adding an alias requires a verifiable source and tests that justify
   it, and must not weaken the conservative behavior of the `disputada` rule or
   the corroboration requirements of `respaldada`.
 - Keep the Ubuntu `distro` normalization (`ubuntu-22.04` / `22.04` / `jammy`)
@@ -117,17 +117,25 @@ tests/
 - Register new rules in `src/vexalibi/rules/registry.py` and document them in
   `README.md`. Add tests for both triggering and non-triggering cases.
 - `sin_razon`, `disputada`, `respaldada` and `retirada` are the active
-  verdicts in v0.2. Any change to their semantics requires an explicit design
+  verdicts in v0.3. Any change to their semantics requires an explicit design
   decision, tests and documentation.
 
 ### Cache and network
 
 - Never cache verdicts or parsed claims; cache only raw provider documents and
   their HTTP metadata, keyed by `(provider, cve)`.
-- Do not cache HTTP 404 responses or documents that fail validation.
+- Do not cache HTTP 404 responses, `csaf_withdrawn` documents or documents that
+  fail validation.
 - Preserve offline mode (`--offline` must never touch the network),
   conditional revalidation (`If-None-Match` / `If-Modified-Since`) and the
   stale-cache fallback with a warning on network, HTTP or parse failures.
+- Red Hat `deletions.csv` is a large auxiliary feed consulted only after a
+  `404` with a cached copy; do not download it for every CVE or persist it in
+  SQLite. If it is unavailable or lacks the path, retain `http_404` evidence.
+- Support CSAF 2.1 `csaf_withdrawn` according to the official Withdrawn profile
+  (no `product_tree`/`vulnerabilities`, `tracking.revision_history` >= 2, a
+  `description` note titled `Reasoning for Withdrawal` in English or a non-empty
+  translated title) and return no claims for it.
 
 ### Inputs and output
 
@@ -144,7 +152,7 @@ tests/
 
 ### Tests and fixtures
 
-- Add focused unit tests next to the behavior you change and keep the five
+- Add focused unit tests next to the behavior you change and keep the ten
   acceptance cases in `tests/test_acceptance.py` passing without modifying
   their expected outcomes.
 - Use synthetic CVE IDs (`CVE-2099-*`) in fixtures. Do not include real

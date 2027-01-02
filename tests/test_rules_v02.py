@@ -332,6 +332,24 @@ def test_effective_claims_for_document_keeps_only_latest_openvex_statement():
             "http_404",
             None,
         ),
+        (
+            RetirementAssessment(
+                value="deleted",
+                cause="not_published",
+                detail="2026-12-30T18:00:00+00:00",
+            ),
+            "deleted",
+            None,
+        ),
+        (
+            RetirementAssessment(
+                value="withdrawn",
+                cause="not_published",
+                detail="Retired by Red Hat.",
+            ),
+            "withdrawn",
+            None,
+        ),
     ],
 )
 def test_retirada_rule_emits_retirement_evidence(
@@ -357,6 +375,47 @@ def test_retirada_rule_emits_retirement_evidence(
     assert evidence[0].claim_id == expected_claim_id
     assert evidence[0].other_claim_ids == ["ubuntu:claim"]
     assert evidence[0].provider is ProviderId.UBUNTU
+    if expected_value == "deleted":
+        assert "deletions.csv" in (evidence[0].message or "")
+        assert "2026-12-30T18:00:00+00:00" in (evidence[0].message or "")
+        assert "eliminó" in hit.message
+    elif expected_value == "withdrawn":
+        assert "csaf_withdrawn" in (evidence[0].message or "")
+        assert "Retired by Red Hat." in (evidence[0].message or "")
+        assert evidence[0].field_path == "/document/category"
+        assert "retiró" in hit.message
+
+
+def test_retirement_for_previous_claim_uses_unavailable_value_and_detail():
+    old = make_claim()
+
+    deleted = retirement_for_previous_claim(
+        old,
+        [],
+        not_published=True,
+        not_published_value="deleted",
+        not_published_detail="2026-12-30T18:00:00+00:00",
+    )
+    assert deleted is not None
+    assert (deleted.value, deleted.cause, deleted.detail) == (
+        "deleted",
+        "not_published",
+        "2026-12-30T18:00:00+00:00",
+    )
+
+    withdrawn = retirement_for_previous_claim(
+        old,
+        [],
+        not_published=True,
+        not_published_value="withdrawn",
+        not_published_detail="Retired by Red Hat.",
+    )
+    assert withdrawn is not None
+    assert (withdrawn.value, withdrawn.cause, withdrawn.detail) == (
+        "withdrawn",
+        "not_published",
+        "Retired by Red Hat.",
+    )
 
 
 def test_retirada_rule_uses_replacement_claim_and_does_not_apply_without_assessment():
